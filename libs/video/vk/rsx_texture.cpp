@@ -756,10 +756,34 @@ inline VkFormat snorm_variant(VkFormat f)
     case VK_FORMAT_R8G8_UNORM: return VK_FORMAT_R8G8_SNORM;
     case VK_FORMAT_R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_SNORM;
     case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_SNORM;
-    case VK_FORMAT_R16_UNORM: return VK_FORMAT_R16_SNORM;
     case VK_FORMAT_R16G16_UNORM: return VK_FORMAT_R16G16_SNORM;
     default: return VK_FORMAT_UNDEFINED;
     }
+}
+
+inline bool snorm_supported(VkFormat f, const texture_support& support)
+{
+    switch (f) {
+    case VK_FORMAT_UNDEFINED: return false;
+    case VK_FORMAT_B8G8R8A8_SNORM: return support.bgra8_snorm;
+    case VK_FORMAT_R16G16_SNORM: return support.r16g16_snorm;
+    default: return true;
+    }
+}
+
+inline uint32_t srgb_decoded_mask(VkFormat srgb, const VkComponentSwizzle (&m)[4])
+{
+    const VkComponentSwizzle last = srgb == VK_FORMAT_R8_SRGB ? VK_COMPONENT_SWIZZLE_R : srgb == VK_FORMAT_R8G8_SRGB ? VK_COMPONENT_SWIZZLE_G
+                                                                                                                 : VK_COMPONENT_SWIZZLE_B;
+    uint32_t mask = 0;
+    for (uint32_t c = 0; c < 4; ++c)
+        if (m[c] >= VK_COMPONENT_SWIZZLE_R && m[c] <= last) mask |= 1u << c;
+    return mask;
+}
+
+inline uint64_t mix(uint64_t h, uint64_t v)
+{
+    return h ^ (v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2));
 }
 
 inline VkFormat srgb_variant(VkFormat f, const texture_support& support)
@@ -922,11 +946,18 @@ bool texture_describe(const texture_regs& regs, bool vertex_unit, const texture_
 
     VkFormat format = fi.vk;
     const bool un = (raw_fmt & FMT_UN) != 0;
-    uint32_t remap_ctl = REMAP_IDENTITY;
+    const uint32_t remap_ctl = vertex_unit ? uint32_t(REMAP_IDENTITY) : fixup_remap(regs.control1, fmt);
+    const remap_t rm = decode_remap(remap_ctl);
+    VkComponentSwizzle m[4];
+    for (uint32_t c = 0; c < 4; ++c) {
+        switch (rm.control[c]) {
+        case 0: m[c] = VK_COMPONENT_SWIZZLE_ZERO; break;
+        case 1: m[c] = VK_COMPONENT_SWIZZLE_ONE; break;
+        default: m[c] = static_cast<VkComponentSwizzle>(fi.map[rm.channel[c]]); break;
+        }
+    }
     uint32_t sign = 0, gamma = 0, bx2 = 0;
     if (!vertex_unit) {
-        remap_ctl = fixup_remap(regs.control1, fmt);
-        const remap_t rm = decode_remap(remap_ctl);
         if (fi.features & FEAT_SIGNED) sign = shuffle_mask(rm, remap_ctl, (regs.filter >> 28) & 0xF);
         if (fi.features & FEAT_GAMMA) {
             const uint32_t g = (regs.address >> 20) & 0xF;
@@ -938,13 +969,13 @@ bool texture_describe(const texture_regs& regs, bool vertex_unit, const texture_
         if (sign | gamma | bx2) {
             if (sign == fi.snorm_mask) {
                 const VkFormat f = snorm_variant(format);
-                if (f != VK_FORMAT_UNDEFINED) {
+                if (snorm_supported(f, support)) {
                     format = f;
                     sign = 0;
                 }
-            } else if (regs.control1 == REMAP_IDENTITY && gamma == 0xE) {
+            } else if (regs.control1 == REMAP_IDENTITY) {
                 const VkFormat f = srgb_variant(format, support);
-                if (f != VK_FORMAT_UNDEFINED) {
+                if (f != VK_FORMAT_UNDEFINED && gamma == srgb_decoded_mask(f, m)) {
                     format = f;
                     gamma = 0;
                 }
@@ -966,15 +997,6 @@ bool texture_describe(const texture_regs& regs, bool vertex_unit, const texture_
     if (out.depth) {
         out.swizzle = { VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R };
     } else {
-        const remap_t rm = decode_remap(remap_ctl);
-        VkComponentSwizzle m[4];
-        for (uint32_t c = 0; c < 4; ++c) {
-            switch (rm.control[c]) {
-            case 0: m[c] = VK_COMPONENT_SWIZZLE_ZERO; break;
-            case 1: m[c] = VK_COMPONENT_SWIZZLE_ONE; break;
-            default: m[c] = static_cast<VkComponentSwizzle>(fi.map[rm.channel[c]]); break;
-            }
-        }
         out.swizzle = { m[1], m[2], m[3], m[0] };
     }
     return true;
@@ -1031,7 +1053,7 @@ void texture_convert(const texture_desc& desc, const uint8_t* guest, uint8_t* st
     }
 }
 
-void texture_sampler(const texture_regs& regs, bool vertex_unit, const texture_desc& desc, float max_anisotropy,
+void texture_sampler(const texture_regs& regs, bool vertex_unit, const texture_desc& desc, float max_anisotropy, bool border_swizzle,
                      VkSamplerCreateInfo& info, VkSamplerCustomBorderColorCreateInfoEXT& border)
 {
     info = {};
@@ -1169,19 +1191,68 @@ void texture_sampler(const texture_regs& regs, bool vertex_unit, const texture_d
     }
 
     const float a = c[0], r = c[1], g = c[2], b = c[3];
+    const VkComponentSwizzle s[4] = { desc.swizzle.r, desc.swizzle.g, desc.swizzle.b, desc.swizzle.a };
+    bool identity = true;
+    for (uint32_t i = 0; i < 4; ++i) identity &= s[i] == VK_COMPONENT_SWIZZLE_IDENTITY || s[i] == VK_COMPONENT_SWIZZLE_R + i;
+    const bool swizzled = border_swizzle && !identity;
     if (a == 0.f && r == 0.f && g == 0.f && b == 0.f) {
         info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    } else if (a == 1.f && r == 1.f && g == 1.f && b == 1.f) {
-        info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-    } else if (a == 1.f && r == 0.f && g == 0.f && b == 0.f) {
-        info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
-    } else {
-        info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
-        border.customBorderColor.float32[0] = r;
-        border.customBorderColor.float32[1] = g;
-        border.customBorderColor.float32[2] = b;
-        border.customBorderColor.float32[3] = a;
+        return;
     }
+    if (a == 1.f && r == 1.f && g == 1.f && b == 1.f) {
+        info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        return;
+    }
+    if (!swizzled && a == 1.f && r == 0.f && g == 0.f && b == 0.f) {
+        info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+        return;
+    }
+    info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    const float o[4] = { r, g, b, a };
+    float* p = border.customBorderColor.float32;
+    if (!swizzled) {
+        std::memcpy(p, o, sizeof o);
+        return;
+    }
+    bool set[4] = {}, zero = true, one = true;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t k = s[i] == VK_COMPONENT_SWIZZLE_IDENTITY ? i : static_cast<uint32_t>(s[i]) - VK_COMPONENT_SWIZZLE_R;
+        if (k >= 4 || set[k]) continue;
+        p[k] = o[i];
+        set[k] = true;
+        zero &= o[i] == 0.f;
+        one &= o[i] == 1.f;
+    }
+    if (zero) info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    else if (one) info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+}
+
+uint64_t sampler_key(const VkSamplerCreateInfo& s, const VkSamplerCustomBorderColorCreateInfoEXT* border,
+                     const VkSamplerBorderColorComponentMappingCreateInfoEXT* mapping)
+{
+    uint64_t h = 0;
+    h = mix(h, (uint64_t)s.magFilter | ((uint64_t)s.minFilter << 4) | ((uint64_t)s.mipmapMode << 8) | ((uint64_t)s.addressModeU << 12) |
+                   ((uint64_t)s.addressModeV << 16) | ((uint64_t)s.addressModeW << 20) | ((uint64_t)s.anisotropyEnable << 24) |
+                   ((uint64_t)s.compareEnable << 25) | ((uint64_t)s.compareOp << 26) | ((uint64_t)s.unnormalizedCoordinates << 29));
+    h = mix(h, (uint64_t)s.borderColor);
+    uint32_t f[4];
+    std::memcpy(&f[0], &s.mipLodBias, 4);
+    std::memcpy(&f[1], &s.maxAnisotropy, 4);
+    std::memcpy(&f[2], &s.minLod, 4);
+    std::memcpy(&f[3], &s.maxLod, 4);
+    h = mix(h, ((uint64_t)f[0] << 32) | f[1]);
+    h = mix(h, ((uint64_t)f[2] << 32) | f[3]);
+    if (border) {
+        uint64_t b[2];
+        std::memcpy(b, border->customBorderColor.uint32, 16);
+        h = mix(mix(mix(h, b[0]), b[1]), (uint64_t)border->format | (1ull << 32));
+    }
+    if (mapping) {
+        const VkComponentMapping& m = mapping->components;
+        h = mix(h, (uint64_t)m.r | ((uint64_t)m.g << 8) | ((uint64_t)m.b << 16) | ((uint64_t)m.a << 24) | ((uint64_t)mapping->srgb << 32) |
+                       (1ull << 40));
+    }
+    return h;
 }
 
 }

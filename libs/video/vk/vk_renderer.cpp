@@ -107,6 +107,7 @@ constexpr VkFormat k_32bit_views[] = {
     VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SNORM, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM,
     VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_UINT,
 };
+static_assert(std::size(k_16bit_views) <= std::size(k_32bit_views));
 
 template <size_t N>
 uint32_t listed(const VkFormat (&list)[N], const VkFormat*& out)
@@ -394,9 +395,15 @@ bool renderer::create_image(image& img, VkFormat format, u32 width, u32 height, 
 {
     VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     VkImageFormatListCreateInfo views{ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
-    if (usage & VK_IMAGE_USAGE_SAMPLED_BIT) views.viewFormatCount = sampled_views(format, views.pViewFormats);
-    if (views.viewFormatCount) {
+    VkFormat view_formats[std::size(k_32bit_views)];
+    const VkFormat* candidates = nullptr;
+    const u32 candidate_count = (usage & VK_IMAGE_USAGE_SAMPLED_BIT) ? sampled_views(format, candidates) : 0u;
+    for (u32 i = 0; i < candidate_count; i++)
+        if (candidates[i] == format || (format_features(candidates[i]) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
+            view_formats[views.viewFormatCount++] = candidates[i];
+    if (views.viewFormatCount > 1) {
         ii.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        views.pViewFormats = view_formats;
         ii.pNext = &views;
     }
     ii.imageType = VK_IMAGE_TYPE_2D;
@@ -407,6 +414,7 @@ bool renderer::create_image(image& img, VkFormat format, u32 width, u32 height, 
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = usage;
+    if (!image_supported(ii)) return false;
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     VK_TRY(vmaCreateImage(m_d->vma, &ii, &ai, &img.handle, &img.mem, nullptr));
@@ -476,6 +484,7 @@ void renderer::retire(surface* s)
     if (m_scene_color == s) m_scene_color = nullptr;
     if (m_scene_depth == s) m_scene_depth = nullptr;
     if (m_scene_velocity == s) m_scene_velocity = nullptr;
+    if (m_hdr_scene == s) m_hdr_scene = nullptr;
     if (was_bound) {
         m_fb_valid = false;
         m_fb_dirty = true;
@@ -507,21 +516,23 @@ scale2d renderer::scale_for(u32 width, u32 height, u32 aa_u, u32 aa_v, bool dept
 surface* renderer::surface_for(u32 ea, u32 pitch, u32 width, u32 height, u32 format, bool depth, u32 aa_u, u32 aa_v,
                                const surface* const* keep, u32 keep_count, bool depth_only)
 {
-    const scale2d scale = scale_for(width, height, aa_u, aa_v, depth, depth_only);
     surface* grow_from = nullptr;
     for (size_t si = m_surfaces.size(); si-- > 0;) {
         surface* s = m_surfaces[si].get();
         if (s->ea != ea || s->depth != depth) continue;
         if (s->gcm_format != format || s->pitch != pitch || s->aa_u != aa_u || s->aa_v != aa_v) continue;
-        if (s->scale != scale && s->width >= width && s->height >= height) {
+        const bool fits = s->width >= width && s->height >= height;
+        if (!fits && grow_from) continue;
+        const scale2d want = scale_for(std::max(s->width, width), std::max(s->height, height), aa_u, aa_v, depth, depth_only);
+        if (s->scale != want) {
             end_rendering();
             const bool cleared = (m_clear_discard & (depth ? 2u : 1u)) && s->width == width && s->height == height;
-            rescale_surface(cmd(), *s, scale, !cleared);
+            rescale_surface(cmd(), *s, want, !cleared);
             m_binding_gen++;
         }
-        if (s->scale != scale) continue;
-        if (s->width >= width && s->height >= height) return s;
-        if (!grow_from) grow_from = s;
+        if (s->scale != want) continue;
+        if (fits) return s;
+        grow_from = s;
     }
     auto made = std::make_unique<surface>();
     surface* s = made.get();
@@ -534,7 +545,9 @@ surface* renderer::surface_for(u32 ea, u32 pitch, u32 width, u32 height, u32 for
     s->depth_only = depth && depth_only;
     s->aa_u = aa_u;
     s->aa_v = aa_v;
+    const scale2d scale = scale_for(s->width, s->height, aa_u, aa_v, depth, depth_only);
     s->scale = scale;
+    s->aux_used = m_flips;
     s->bpp = depth ? (format == 1 ? 2u : 4u) : color_bpp(format);
     const bool depth_float = (r(rsx::M_CONTROL0) >> 12) & 1u;
     s->depth_float = depth && depth_float;
@@ -718,81 +731,88 @@ static inline void bswap32_row(uint8_t* out, const uint8_t* in, u32 row)
     }
 }
 
-void renderer::load_surface(surface& s)
+bool renderer::load_surface(surface& s)
 {
     stats.surface_loads++;
-    VkCommandBuffer c = cmd();
-    end_rendering();
-    const trace_span span(*this, c, "surface load %ux%u %s", s.img.width, s.img.height, s.depth ? "depth" : "color");
     const u32 w = s.width * s.aa_u, h = s.height * s.aa_v;
-    const u32 row = w * s.bpp;
-    if (!s.depth) {
-        const uint8_t* src = vm_base + s.ea;
-        vk_slice slice = m_ring.alloc((VkDeviceSize)row * h, 16);
-        if (slice.ptr) {
-            for (u32 y = 0; y < h; y++) {
-                const uint8_t* in = src + (size_t)y * s.pitch;
-                uint8_t* out = slice.ptr + (size_t)y * row;
-                switch (s.bpp) {
-                case 1:
-                    std::memcpy(out, in, row);
-                    break;
-                case 2: case 8:
-                    bswap16_row(out, in, row);
-                    break;
-                default:
-                    bswap32_row(out, in, row);
-                    break;
-                }
-            }
-            image native{};
-            image* target = &s.img;
-            const VkFormat native_fmt = color_format(s.gcm_format);
-            if (!s.scale.unit() || s.img.format != native_fmt) {
-                if (!create_image(native, native_fmt, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
-                    return;
-                target = &native;
-            }
-            barrier(c, *target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-            VkBufferImageCopy region{};
-            region.bufferOffset = slice.offset;
-            region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-            region.imageExtent = { w, h, 1 };
-            vkCmdCopyBufferToImage(c, slice.buffer, target->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-            if (target == &native) {
-                const VkFilter flt = (!s.scale.unit() && supports_linear_blit(native.format) && supports_linear_blit(s.img.format))
-                                         ? VK_FILTER_LINEAR
-                                         : VK_FILTER_NEAREST;
-                scale_blit(c, native, s.img, flt);
-                discard(native);
-            }
-            s.state = SURFACE_VALID;
-            s.version = ++m_content_clock;
-            s.depth_version = s.version;
-            return;
-        }
-    }
-    barrier(c, s.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    const VkImageSubresourceRange range{ s.img.aspect, 0, 1, 0, 1 };
     if (s.depth) {
+        VkCommandBuffer c = cmd();
+        end_rendering();
+        const trace_span span(*this, c, "surface load %ux%u depth", s.img.width, s.img.height);
+        barrier(c, s.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const VkImageSubresourceRange range{ s.img.aspect, 0, 1, 0, 1 };
         const VkClearDepthStencilValue v{ 1.0f, 0u };
         vkCmdClearDepthStencilImage(c, s.img.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &range);
     } else {
-        const VkClearColorValue v{};
-        vkCmdClearColorImage(c, s.img.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &range);
+        const u32 row = w * s.bpp;
+        settle(s.ea, s.bytes());
+        const vk_slice slice = ring_alloc((VkDeviceSize)row * h, 16);
+        if (!slice.ptr) return false;
+        const uint8_t* src = vm_base + s.ea;
+        for (u32 y = 0; y < h; y++) {
+            const uint8_t* in = src + (size_t)y * s.pitch;
+            uint8_t* out = slice.ptr + (size_t)y * row;
+            switch (s.bpp) {
+            case 1:
+                std::memcpy(out, in, row);
+                break;
+            case 2: case 8:
+                bswap16_row(out, in, row);
+                break;
+            default:
+                bswap32_row(out, in, row);
+                break;
+            }
+        }
+        image native{};
+        image* target = &s.img;
+        const VkFormat native_fmt = color_format(s.gcm_format);
+        if (!s.scale.unit() || s.img.format != native_fmt) {
+            if (!create_image(native, native_fmt, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
+                return false;
+            target = &native;
+        }
+        VkCommandBuffer c = cmd();
+        end_rendering();
+        const trace_span span(*this, c, "surface load %ux%u color", s.img.width, s.img.height);
+        barrier(c, *target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy region{};
+        region.bufferOffset = slice.offset;
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { w, h, 1 };
+        vkCmdCopyBufferToImage(c, slice.buffer, target->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        if (target == &native) {
+            const VkFilter flt = (!s.scale.unit() && supports_linear_blit(native.format) && supports_linear_blit(s.img.format))
+                                     ? VK_FILTER_LINEAR
+                                     : VK_FILTER_NEAREST;
+            scale_blit(c, native, s.img, flt);
+            discard(native);
+        }
     }
     s.state = SURFACE_VALID;
     s.version = ++m_content_clock;
     s.depth_version = s.version;
+    return true;
 }
 
-void renderer::download_surface(surface& s)
+void renderer::load_attachments()
 {
-    if (!s.gpu_dirty || s.depth) return;
-    VkCommandBuffer c = cmd();
-    end_rendering();
-    const u32 w = s.width * s.aa_u, h = s.height * s.aa_v, row = w * s.bpp;
-    const VkDeviceSize bytes = (VkDeviceSize)row * h;
+    if (m_rendering) return;
+    for (u32 k = 0; k < m_fb.count; k++)
+        if (surface* s = m_fb.color[k]; s && s->state == SURFACE_UNINITIALIZED) load_surface(*s);
+    surface* d = m_fb.depth;
+    if (d && d->state == SURFACE_UNINITIALIZED &&
+        (m_fb.scale.x.edge(m_fb.width * m_fb.aa_u) != d->img.width || m_fb.scale.y.edge(m_fb.height * m_fb.aa_v) != d->img.height))
+        load_surface(*d);
+}
+
+void renderer::download_surfaces()
+{
+    VkDeviceSize bytes = 0;
+    for (auto& [s, offset] : m_downloads) {
+        offset = bytes;
+        bytes += ((VkDeviceSize)s->width * s->aa_u * s->bpp * s->height * s->aa_v + 15u) & ~VkDeviceSize(15);
+    }
     if (bytes > m_readback_size) {
         if (m_readback) {
             vmaDestroyBuffer(m_d->vma, m_readback, m_readback_alloc);
@@ -819,52 +839,63 @@ void renderer::download_surface(surface& s)
         m_readback_map = static_cast<uint8_t*>(info.pMappedData);
         m_readback_size = bytes;
     }
-    image* source = s.scale.unit() ? &s.img : native_image(s, s.img);
-    if (!source) return;
-    image conv{};
-    const VkFormat native_fmt = color_format(s.gcm_format);
-    if (source->format != native_fmt) {
-        if (!create_image(conv, native_fmt, w, h, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                          VK_IMAGE_ASPECT_COLOR_BIT))
-            return;
-        scale_blit(c, *source, conv, VK_FILTER_NEAREST);
-        source = &conv;
-    }
-    {
+    VkCommandBuffer c = cmd();
+    end_rendering();
+    u32 recorded = 0;
+    for (auto& [s, offset] : m_downloads) {
+        const u32 w = s->width * s->aa_u, h = s->height * s->aa_v;
+        image* source = s->scale.unit() ? &s->img : native_image(*s, s->img);
+        image conv{};
+        const VkFormat native_fmt = color_format(s->gcm_format);
+        if (source && source->format != native_fmt) {
+            if (create_image(conv, native_fmt, w, h, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
+                scale_blit(c, *source, conv, VK_FILTER_NEAREST);
+            source = conv.handle ? &conv : nullptr;
+        }
+        if (!source) {
+            offset = ~VkDeviceSize(0);
+            continue;
+        }
         const trace_span span(*this, c, "surface download %ux%u", w, h);
         barrier(c, *source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         VkBufferImageCopy region{};
-        region.bufferOffset = 0;
+        region.bufferOffset = offset;
         region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
         region.imageExtent = { w, h, 1 };
         vkCmdCopyImageToBuffer(c, source->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_readback, 1, &region);
-        memory_barrier(c, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        discard(conv);
+        recorded++;
     }
-    if (conv.handle) discard(conv);
-    stats.downloads++;
+    if (!recorded) return;
+    memory_barrier(c, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    stats.downloads += recorded;
     submit();
     vk_wait(*m_d, m_timeline, *m_submitted);
     vmaInvalidateAllocation(m_d->vma, m_readback_alloc, 0, bytes);
-    await_writes(s.ea, s.pitch * h);
-    uint8_t* dst = vm_base + s.ea;
-    mark_written(s.ea, s.pitch * h);
-    for (u32 y = 0; y < h; y++) {
-        const uint8_t* in = m_readback_map + (size_t)y * row;
-        uint8_t* out = dst + (size_t)y * s.pitch;
-        switch (s.bpp) {
-        case 1:
-            std::memcpy(out, in, row);
-            break;
-        case 2: case 8:
-            bswap16_row(out, in, row);
-            break;
-        default:
-            bswap32_row(out, in, row);
-            break;
+    for (const auto& [s, offset] : m_downloads) {
+        if (offset == ~VkDeviceSize(0)) continue;
+        const u32 h = s->height * s->aa_v, row = s->width * s->aa_u * s->bpp;
+        await_writes(s->ea, s->pitch * h);
+        uint8_t* dst = vm_base + s->ea;
+        mark_written(s->ea, s->pitch * h);
+        for (u32 y = 0; y < h; y++) {
+            const uint8_t* in = m_readback_map + offset + (size_t)y * row;
+            uint8_t* out = dst + (size_t)y * s->pitch;
+            switch (s->bpp) {
+            case 1:
+                std::memcpy(out, in, row);
+                break;
+            case 2: case 8:
+                bswap16_row(out, in, row);
+                break;
+            default:
+                bswap32_row(out, in, row);
+                break;
+            }
         }
+        vm_track_write(s->ea, s->pitch * h);
+        s->gpu_dirty = false;
     }
-    vm_track_write(s.ea, s.pitch * h);
-    s.gpu_dirty = false;
 }
 
 void renderer::end_rendering()
@@ -1015,7 +1046,6 @@ bool renderer::bind_framebuffer(u32 context)
     fb.aa_u = aa_u;
     fb.aa_v = aa_v;
     fb.depth_write = zeta_write;
-    fb.z_write = depth_test && depth_write;
     const surface* kept[4]{};
     u32 nkept = 0;
     for (u32 k = 0; k < 4; k++) {
@@ -1042,12 +1072,14 @@ bool renderer::bind_framebuffer(u32 context)
         m_dyn_dirty = ~0u;
     } else {
         m_fb.depth_write = fb.depth_write;
-        m_fb.z_write = fb.z_write;
         for (u32 k = 0; k < 4; k++) m_fb.color_write[k] = fb.color_write[k];
     }
     if (!m_upscaled_this_frame) {
         if (fb.color[0] && fb.color[0]->width >= 1024u && fb.color[0]->height >= 576u && fb.color[0]->width != fb.color[0]->height)
             m_scene_color = fb.color[0];
+        if (fb.color[0] && fb.color[0]->img.format == VK_FORMAT_R16G16B16A16_SFLOAT && fb.color[0]->width >= 1024u && fb.color[0]->height >= 576u &&
+            fb.color[0]->width != fb.color[0]->height)
+            m_hdr_scene = fb.color[0];
         if (fb.depth && fb.depth->width >= 1024u && fb.depth->height >= 576u && fb.depth->width != fb.depth->height)
             m_scene_depth = fb.depth;
     }
@@ -1059,6 +1091,7 @@ void renderer::begin_rendering(u32 clear_color_mask, const VkClearValue* clear_c
                                VkImageAspectFlags clear_ds_mask, const VkClearValue* clear_ds)
 {
     if (m_rendering) return;
+    load_attachments();
     VkCommandBuffer c = cmd();
     VkRenderingAttachmentInfo color[4]{};
     VkImageMemoryBarrier2 barriers[5]{};
@@ -1084,7 +1117,6 @@ void renderer::begin_rendering(u32 clear_color_mask, const VkClearValue* clear_c
         color[k].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         surface* s = m_fb.color[k];
         if (!s) continue;
-        if (s->state == SURFACE_UNINITIALIZED) load_surface(*s);
         push_barrier(s->img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         color[k].imageView = s->img.view;
@@ -1103,7 +1135,6 @@ void renderer::begin_rendering(u32 clear_color_mask, const VkClearValue* clear_c
     const u32 ra_h = m_fb.scale.y.edge(m_fb.height * m_fb.aa_v);
     if (surface* s = m_fb.depth) {
         const bool full_depth_init = s->state == SURFACE_UNINITIALIZED && ra_w == s->img.width && ra_h == s->img.height;
-        if (s->state == SURFACE_UNINITIALIZED && !full_depth_init) load_surface(*s);
         if (full_depth_init) s->state = SURFACE_VALID;
         push_barrier(s->img, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
@@ -1221,8 +1252,10 @@ void renderer::on_clear(u32 mask)
         if (whole) s->state = SURFACE_VALID;
         s->gpu_dirty = true;
         s->version = ++m_content_clock;
-        if (mask & CLEAR_Z) s->depth_version = s->version;
-        if (d.aspectMask) count++;
+        if (d.aspectMask) {
+            s->depth_version = s->version;
+            count++;
+        }
     }
     if (!count) return;
     if (!m_rendering && full && (!color_mask || full_color)) {
@@ -1263,6 +1296,7 @@ void renderer::on_draw(const rsx::draw_clause& clause)
                          r(rsx::M_SURFACE_TARGET), r(rsx::M_SURFACE_COLOR_A), r(rsx::M_SURFACE_ZETA));
         return;
     }
+    load_attachments();
     if (!draw_setup()) {
         m_occlusion.note_dropped();
         if (m_trace) std::fprintf(m_trace, "[trace] %u skipped: %s program compiling or failed\n", id, m_vp ? "fragment" : "vertex");
@@ -1395,11 +1429,11 @@ u64 renderer::content(u32 ea, u32 pitch) const
 
 void renderer::present_source(u32 ea, u32 width, u32 height, u32 pitch, image*& out, scale2d& scale, VkCommandBuffer& c)
 {
-    c = cmd();
-    end_rendering();
     out = nullptr;
     scale = {};
     if (surface* s = scanout_surface(ea, pitch)) {
+        c = cmd();
+        end_rendering();
         out = &s->img;
         scale = s->scale;
         if (m_trace) std::fprintf(m_trace, "[trace] scanout surface %08X %ux%u image %ux%u\n", ea, width, height, s->img.width, s->img.height);
@@ -1413,8 +1447,11 @@ void renderer::present_source(u32 ea, u32 width, u32 height, u32 pitch, image*& 
                           VK_IMAGE_ASPECT_COLOR_BIT))
             return;
     }
-    vk_slice slice = m_ring.alloc((VkDeviceSize)width * height * 4u, 16);
+    settle(ea, pitch * height);
+    const vk_slice slice = ring_alloc((VkDeviceSize)width * height * 4u, 16);
     if (!slice.ptr) return;
+    c = cmd();
+    end_rendering();
     const uint8_t* src = vm_base + ea;
     for (u32 y = 0; y < height; y++)
         bswap32_row(slice.ptr + (size_t)y * width * 4u, src + (size_t)y * pitch, width * 4u);
@@ -1436,19 +1473,17 @@ void renderer::read_back(u32 ea, u32 size)
 
 void renderer::download(u32 ea, u32 size)
 {
-    std::chrono::steady_clock::time_point start{};
-    bool stalled = false;
+    m_downloads.clear();
     for (auto& p : m_surfaces)
-        if (p->gpu_dirty && ranges_overlap(p->ea, p->bytes(), ea, size)) {
-            if (!stalled) {
-                start = std::chrono::steady_clock::now();
-                stalled = true;
-            }
-            download_surface(*p);
+        if (p->gpu_dirty && !p->depth && ranges_overlap(p->ea, p->bytes(), ea, size)) {
+            m_downloads.emplace_back(p.get(), 0);
             stats.surface_stalls++;
             stats.stall_bytes += p->bytes();
         }
-    if (stalled) stall(start, ea, size);
+    if (m_downloads.empty()) return;
+    const auto start = std::chrono::steady_clock::now();
+    download_surfaces();
+    stall(start, ea, size);
 }
 
 void renderer::settle(u32 ea, u32 size)
@@ -1529,17 +1564,25 @@ bool renderer::blit(const rsx_blit& b)
         if (!scaled_edge(sf[i], (i & 1) ? src->scale.y : src->scale.x, so[i])) return false;
     const u32 dst_bytes = b.dst_pitch * (b.dst_y + b.dst_h);
     if (ranges_overlap(src->ea, src->bytes(), b.dst_ea, dst_bytes)) return false;
+    const VkFormat native = color_format(src->gcm_format);
+    if (!blittable(src->img.format, native, b.bilinear)) return false;
     u32 dx = 0, dy = 0;
     surface* dst = surface_at(b.dst_ea, b.dst_pitch, b.bpp, dx, dy);
-    if (dst && (dx + b.dst_x + b.dst_w > dst->width || dy + b.dst_y + b.dst_h > dst->height || dst->img.format != src->img.format)) return false;
-    if (!dst) {
+    if (dst && (dx + b.dst_x + b.dst_w > dst->width || dy + b.dst_y + b.dst_h > dst->height || color_format(dst->gcm_format) != native ||
+                !blittable(src->img.format, dst->img.format, b.bilinear)))
+        return false;
+    const bool created = !dst;
+    if (created) {
         dst = surface_for(b.dst_ea, b.dst_pitch, b.dst_x + b.dst_w, b.dst_y + b.dst_h, src->gcm_format, false, 1, 1);
-        if (!dst || dst->img.format != src->img.format) return false;
+        if (!dst) return false;
     }
     dx += b.dst_x;
     dy += b.dst_y;
     if (dst->state != SURFACE_VALID) {
-        if (dx || dy || b.dst_w != dst->width || b.dst_h != dst->height) load_surface(*dst);
+        if ((dx || dy || b.dst_w != dst->width || b.dst_h != dst->height) && !load_surface(*dst)) {
+            if (created) retire(dst);
+            return false;
+        }
         dst->state = SURFACE_VALID;
     }
     VkCommandBuffer c = cmd();
@@ -1607,20 +1650,25 @@ void renderer::flip_reset()
         u32 calls = 0;
         for (u32 n : m_up_count) calls += n;
         std::fprintf(stderr,
-                     "[vk] upscale %u frames: upscaled %u, full-res %u, backoff %u, no request %u, failed: no scene %u, velocity %u, "
+                     "[vk] upscale %u frames: upscaled %u (%u before post-processing), full-res %u, backoff %u, no request %u, failed: no scene %u, velocity %u, "
                      "invalid %u, depth size %u, dispatch %u | last %ux%u -> %ux%u\n",
-                     m_up_frames, m_up_count[UP_OK], m_up_count[UP_SKIPPED], m_up_count[UP_BACKOFF], m_up_frames - std::min(calls, m_up_frames),
+                     m_up_frames, m_up_count[UP_OK], m_up_hdr, m_up_count[UP_SKIPPED], m_up_count[UP_BACKOFF], m_up_frames - std::min(calls, m_up_frames),
                      m_up_count[UP_NO_SCENE], m_up_count[UP_VELOCITY], m_up_count[UP_INVALID], m_up_count[UP_DEPTH_SIZE],
                      m_up_count[UP_DISPATCH], m_up_in[0], m_up_in[1], m_up_out[0], m_up_out[1]);
         m_up_frames = 0;
+        m_up_hdr = 0;
         std::memset(m_up_count, 0, sizeof m_up_count);
     }
     if (m_up_backoff) m_up_backoff--;
     m_last_frame_upscaled = m_upscaled_this_frame;
     m_upscaled_this_frame = false;
+    m_last_frame_dispatched = m_dispatched_this_frame;
+    m_dispatched_this_frame = false;
     m_scene_color = nullptr;
     m_scene_depth = nullptr;
     m_scene_velocity = nullptr;
+    m_hdr_scene = nullptr;
+    m_velocity_copied = false;
     for (unit_binding& b : m_units) b.sampler = VK_NULL_HANDLE;
     m_fb_valid = false;
     m_fb_dirty = true;
@@ -1634,8 +1682,17 @@ void renderer::flip_reset()
             m_binding_gen++;
             return true;
         });
-        for (auto& p : m_surfaces)
-            if (m_flips - p->alt_flip > alt_age) discard(p->alt);
+        for (auto& p : m_surfaces) {
+            surface& s = *p;
+            if (m_flips - s.alt_flip > alt_age) discard(s.alt);
+            if (tight && m_flips - s.aux_used > alt_age && (s.snapshot.handle || s.as_color.handle || s.native.handle)) {
+                discard(s.snapshot);
+                discard(s.as_color);
+                discard(s.native);
+                m_binding_gen++;
+            }
+        }
+        if (tight && m_flips - m_box_flip > alt_age) discard(m_box);
         if (m_flips - m_depth_copy_flip > alt_age) release_depth_copy();
     }
     if ((m_flips & 63u) == 0) evict(64);
@@ -1655,6 +1712,15 @@ bool renderer::memory_tight()
     return tight;
 }
 
+void renderer::release_upscaler(int mode)
+{
+    m_upscaler.release_unused(mode);
+    discard(m_upscale_src);
+    discard(m_upscale_out);
+    discard(m_velocity_copy);
+    m_velocity_copied = false;
+}
+
 bool renderer::upscale_failed(upscale_result r)
 {
     m_up_count[r]++;
@@ -1662,24 +1728,51 @@ bool renderer::upscale_failed(upscale_result r)
     return false;
 }
 
+void renderer::capture_velocity(bool keep_copy)
+{
+    if (m_upscaled_this_frame || !m_fb.color[0]) return;
+    m_scene_velocity = m_fb.color[0];
+    m_velocity_copied = false;
+    if (!keep_copy) return;
+    surface& v = *m_scene_velocity;
+    if (v.state != SURFACE_VALID || !v.img.handle || !v.img.width || !v.img.height) return;
+    if (m_velocity_copy.width != v.img.width || m_velocity_copy.height != v.img.height || m_velocity_copy.format != v.img.format) {
+        discard(m_velocity_copy);
+        if (!create_image(m_velocity_copy, v.img.format, v.img.width, v.img.height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT))
+            return;
+    }
+    end_rendering();
+    VkCommandBuffer c = cmd();
+    barrier(c, v.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    barrier(c, m_velocity_copy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageCopy region{};
+    region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.extent = { v.img.width, v.img.height, 1 };
+    vkCmdCopyImage(c, v.img.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_velocity_copy.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    m_velocity_copied = true;
+}
+
 bool renderer::run_upscale(const rsx_vk_upscale_frame& frame)
 {
     if (upscale_mode == RSX_VK_UPSCALE_OFF || m_upscaled_this_frame) return false;
-    if (!m_scene_color || !m_scene_depth) return upscale_failed(UP_NO_SCENE);
-    if (m_scene_color == m_scene_velocity) return upscale_failed(UP_VELOCITY);
-    if (m_scene_color->state != SURFACE_VALID || m_scene_depth->state != SURFACE_VALID || !m_scene_color->img.handle ||
+    surface* const scene_src = frame.hdr ? m_hdr_scene : m_scene_color;
+    if (!scene_src || !m_scene_depth) return upscale_failed(UP_NO_SCENE);
+    if (scene_src == m_scene_velocity) return upscale_failed(UP_VELOCITY);
+    if (scene_src->state != SURFACE_VALID || m_scene_depth->state != SURFACE_VALID || !scene_src->img.handle ||
         !m_scene_depth->img.handle)
         return upscale_failed(UP_INVALID);
-    if (m_scene_depth->scale != m_scene_color->scale || m_scene_depth->img.width < m_scene_color->img.width ||
-        m_scene_depth->img.height < m_scene_color->img.height)
+    if (m_scene_depth->scale != scene_src->scale || m_scene_depth->img.width < scene_src->img.width ||
+        m_scene_depth->img.height < scene_src->img.height)
         return upscale_failed(UP_DEPTH_SIZE);
 
-    const bool wide = (m_scene_color->width * m_scene_color->aa_u) * 10u >= (m_scene_color->height * m_scene_color->aa_v) * 15u;
+    const bool wide = (scene_src->width * scene_src->aa_u) * 10u >= (scene_src->height * scene_src->aa_v) * 15u;
     const scale2d dst_scale = display_scale.unit() ? scale2d{} : (wide ? display_scale : scale2d{ display_scale.iso(), display_scale.iso() });
-    const u32 out_w = dst_scale.x.edge(m_scene_color->width * m_scene_color->aa_u);
-    const u32 out_h = dst_scale.y.edge(m_scene_color->height * m_scene_color->aa_v);
+    const u32 out_w = dst_scale.x.edge(scene_src->width * scene_src->aa_u);
+    const u32 out_h = dst_scale.y.edge(scene_src->height * scene_src->aa_v);
     if (!out_w || !out_h) return upscale_failed(UP_INVALID);
-    if (m_scene_color->scale == dst_scale && resolution_scale != display_scale) {
+    if (scene_src->scale == dst_scale && resolution_scale != display_scale) {
         if (m_up_backoff) return upscale_failed(UP_BACKOFF);
         m_up_count[UP_SKIPPED]++;
         m_upscaled_this_frame = true;
@@ -1688,7 +1781,7 @@ bool renderer::run_upscale(const rsx_vk_upscale_frame& frame)
     }
 
     constexpr VkFormat k_up_fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
-    surface& scene = *m_scene_color;
+    surface& scene = *scene_src;
     const VkFormat scene_fmt = scene.img.format;
     const bool direct_in = scene_fmt == k_up_fmt || scene_fmt == VK_FORMAT_R8G8B8A8_UNORM || scene_fmt == VK_FORMAT_B8G8R8A8_UNORM;
     const bool direct_out = scene_fmt == k_up_fmt || scene_fmt == VK_FORMAT_R8G8B8A8_UNORM;
@@ -1728,8 +1821,19 @@ bool renderer::run_upscale(const rsx_vk_upscale_frame& frame)
 
     rsx_vk_upscale_frame f = frame;
     if (std::exchange(m_upscale_resync, false)) f.reset = 1;
+    if (std::exchange(m_last_upscale_hdr, frame.hdr ? 1 : 0) != (frame.hdr ? 1 : 0)) f.reset = 1;
+    f.jitter_x *= (float)scene.aa_u;
+    f.prev_jitter_x *= (float)scene.aa_u;
+    f.vel_scale_x *= (float)scene.aa_u;
+    f.jitter_y *= (float)scene.aa_v;
+    f.prev_jitter_y *= (float)scene.aa_v;
+    f.vel_scale_y *= (float)scene.aa_v;
     VkImageView vel_view = m_dummy[0].view;
-    if (m_scene_velocity && m_scene_velocity != m_scene_color && m_scene_velocity->state == SURFACE_VALID &&
+    if (m_velocity_copied && m_velocity_copy.handle) {
+        barrier(c, m_velocity_copy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT);
+        vel_view = m_velocity_copy.view;
+    } else if (m_scene_velocity && m_scene_velocity != scene_src && m_scene_velocity->state == SURFACE_VALID &&
         m_scene_velocity->img.handle && m_scene_velocity->img.width && m_scene_velocity->img.height) {
         barrier(c, m_scene_velocity->img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT);
@@ -1760,6 +1864,7 @@ bool renderer::run_upscale(const rsx_vk_upscale_frame& frame)
         return upscale_failed(UP_DISPATCH);
     }
     m_up_count[UP_OK]++;
+    if (frame.hdr) m_up_hdr++;
     m_up_in[0] = color_in->width;
     m_up_in[1] = color_in->height;
     m_up_out[0] = out_w;
@@ -1779,6 +1884,7 @@ bool renderer::run_upscale(const rsx_vk_upscale_frame& frame)
     scene.scale = dst_scale;
     scene.version = ++m_content_clock;
     m_upscaled_this_frame = true;
+    m_dispatched_this_frame = true;
     for (unit_binding& b : m_units) b.sampler = VK_NULL_HANDLE;
     m_fb_valid = false;
     m_fb_dirty = true;
@@ -1834,5 +1940,6 @@ void renderer::rescale_surface(VkCommandBuffer c, surface& s, scale2d to, bool k
     s.version = ++m_content_clock;
     s.depth_version = s.version;
 }
+
 
 }

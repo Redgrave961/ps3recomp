@@ -438,8 +438,10 @@ static inline int mfc_list_stall_ack(struct mfc_engine* mfc, spu_context* spu,
     int rc = mfc_run_list(spu, spu->list_stall_elem_lsa[t], spu->list_stall_remaining[t],
                           spu->list_stall_dest_lsa[t], spu->list_stall_ea_base[t],
                           spu->list_stall_cmd[t], t);
-    if (!(spu->list_stall_mask & (1u << t)))
+    if (!(spu->list_stall_mask & (1u << t))) {
         mfc->tag_completed |= (1u << t);
+        spu->mfc_tag_status = mfc->tag_completed & spu->mfc_tag_mask;
+    }
     return rc;
 }
 

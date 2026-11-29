@@ -1,13 +1,11 @@
 #include "cellHttps.h"
-#include "../../runtime/ppu/ppu_memory.h"
 #include <stdio.h>
-#include <string.h>
 
 static int s_https_initialized = 0;
 
 s32 cellHttpsInit(u32 caCertNum, const CellHttpsData* caList)
 {
-    (void)caCertNum; (void)caList;
+    (void)caList;
     printf("[cellHttps] Init(caCertNum=%u)\n", caCertNum);
 
     if (s_https_initialized)

@@ -14,6 +14,7 @@ namespace {
 constexpr u32 k_index_type_u32 = 0;
 constexpr u32 k_vertex_slack = 256;
 constexpr u32 k_gfx_pos_reg = 203;
+constexpr u32 k_shade_flat = 0x1D00;
 
 u32 host_size(u32 type, u32 size)
 {
@@ -379,9 +380,8 @@ bool renderer::upload_vertices(const rsx::draw_clause& clause, u32 first, u32 co
     const float oy = (f(rsx::M_VIEWPORT_OFFSET + 4u) - clip_h / 2.f) / (clip_h / 2.f);
     float z_bias = 0.f;
     if (m_fb.depth && !m_fb.depth->depth_float) {
-        const u32 cls = topology_class(clause.primitive);
-        const u32 bias_reg = cls == 0 ? rsx::M_POLY_OFFSET_POINT : cls == 1 ? rsx::M_POLY_OFFSET_LINE : rsx::M_POLY_OFFSET_FILL;
-        if (r(bias_reg) != 0) {
+        const u32 bias_reg = polygon_offset_register(clause.primitive, r(rsx::M_FRONT_POLYGON_MODE));
+        if (bias_reg && r(bias_reg) != 0) {
             const float unorm_div = m_fb.depth->gcm_format == 1 ? 65535.f : 16777215.f;
             z_bias = f(rsx::M_POLY_OFFSET_BIAS) / unorm_div;
         }
@@ -619,11 +619,11 @@ bool renderer::draw_setup()
     rsx_spv_fp_key& fk = seen_key.key;
     const u32 raw_ctl = r(rsx::M_SHADER_CONTROL);
     fk.control = ((raw_ctl & RSX_SPV_FPCTL_DEPTH_EXPORT) ? RSX_SPV_FPCTL_DEPTH_EXPORT : 0u) |
-                 (raw_ctl & (RSX_SPV_FPCTL_32BIT_EXPORTS | RSX_SPV_FPCTL_FLAT_SHADING));
+                 (raw_ctl & (RSX_SPV_FPCTL_32BIT_EXPORTS | RSX_SPV_FPCTL_FLAT_SHADING)) |
+                 (r(rsx::M_SHADE_MODE) == k_shade_flat ? RSX_SPV_FPCTL_FLAT_SHADING : 0u);
     fk.texture_dims = m_fp_tex_dims;
     fk.texture_shadow = m_fp_tex_shadow;
-    fk.output_mask = m_fp_tex_alphakill;
-    const u32 alphakill_units = m_fp_tex_alphakill_mask;
+    fk.output_mask = m_fp_tex_alphakill | m_fp_tex_alphakill_mask * RSX_SPV_FPOUT_ALPHAKILL_UNIT0;
     for (u32 k = 0; k < 4; k++)
         if (m_fb.color_format[k] != VK_FORMAT_UNDEFINED) fk.output_mask |= 1u << k;
     if (r(rsx::M_ALPHA_TEST_ENABLE)) fk.output_mask |= RSX_SPV_FPOUT_ALPHA_TEST;
@@ -707,7 +707,7 @@ bool renderer::draw_setup()
     }
     if (__builtin_expect(!m_occlusion.idle(), 0)) await_writes(m_fp_ea, RSX_SPV_FP_MAX_INSTRUCTIONS * 16u);
     const bool sync_shader = m_fb.count > 0 && !m_fb.depth;
-    m_fp = m_shaders.fragment(ucode, RSX_SPV_FP_MAX_INSTRUCTIONS * 4u, fk, !sync_shader, alphakill_units);
+    m_fp = m_shaders.fragment(ucode, RSX_SPV_FP_MAX_INSTRUCTIONS * 4u, fk, !sync_shader);
     if (!m_fp) return false;
     const fp_template*& tmpl_ref = m_fp_tmpl_by_fp[m_fp];
     if (!tmpl_ref) {
@@ -1220,8 +1220,10 @@ void renderer::draw_execute(const rsx::draw_clause& clause, u32 id)
             m_fb.color[k]->gpu_dirty = true;
             m_fb.color[k]->version = ++m_content_clock;
         }
-    if (m_fb.depth && m_fb.depth_write) m_fb.depth->gpu_dirty = true;
-    if (m_fb.depth && m_fb.z_write) m_fb.depth->depth_version = ++m_content_clock;
+    if (m_fb.depth && m_fb.depth_write) {
+        m_fb.depth->gpu_dirty = true;
+        m_fb.depth->depth_version = ++m_content_clock;
+    }
     stats.draws++;
     if (m_trace) {
         u32 n = 0;

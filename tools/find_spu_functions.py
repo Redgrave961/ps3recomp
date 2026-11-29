@@ -38,7 +38,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from spu_disasm import disassemble_spu, spu_decode
+from spu_disasm import disassemble_spu
 
 ELF_MAGIC          = b"\x7FELF"
 EM_SPU             = 23

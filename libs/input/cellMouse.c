@@ -1,6 +1,5 @@
 #include "cellMouse.h"
 #include <stdio.h>
-#include <string.h>
 #include <stdint.h>
 
 extern void vm_write8 (unsigned long long a, unsigned char  v);

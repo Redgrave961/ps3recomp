@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ps3_aes.h"
+#include "ps3emu/nid.h"
 #include "../../runtime/platform/win32_dirent.h"
 #include "../../runtime/platform/ps3_utf8_fs.h"
 
@@ -64,63 +65,6 @@ PS3_AES_TARGET static void aes_cmac(const uint8_t key[16], const uint8_t* m, siz
     _mm_storeu_si128((__m128i*)mac, ps3_aes_enc(&k, _mm_xor_si128(x, _mm_loadu_si128((const __m128i*)last))));
 }
 
-typedef struct { uint32_t h[5]; uint64_t len; uint8_t buf[64]; size_t n; } sha1_ctx;
-
-static uint32_t rol(uint32_t v, int c) { return v << c | v >> (32 - c); }
-
-static void sha1_block(sha1_ctx* c, const uint8_t* p)
-{
-    uint32_t w[80];
-    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[i * 4] << 24 | (uint32_t)p[i * 4 + 1] << 16 | (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
-    for (int i = 16; i < 80; i++) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-    uint32_t a = c->h[0], b = c->h[1], d = c->h[2], e = c->h[3], f = c->h[4];
-    for (int i = 0; i < 80; i++) {
-        const uint32_t t = i < 20 ? ((b & d) | (~b & e)) + 0x5A827999u
-                         : i < 40 ? (b ^ d ^ e) + 0x6ED9EBA1u
-                         : i < 60 ? ((b & d) | (b & e) | (d & e)) + 0x8F1BBCDCu
-                                  : (b ^ d ^ e) + 0xCA62C1D6u;
-        const uint32_t tmp = rol(a, 5) + t + f + w[i];
-        f = e; e = d; d = rol(b, 30); b = a; a = tmp;
-    }
-    c->h[0] += a; c->h[1] += b; c->h[2] += d; c->h[3] += e; c->h[4] += f;
-}
-
-static void sha1_init(sha1_ctx* c)
-{
-    static const uint32_t iv[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
-    memcpy(c->h, iv, sizeof iv);
-    c->len = 0;
-    c->n = 0;
-}
-
-static void sha1_update(sha1_ctx* c, const uint8_t* p, size_t n)
-{
-    c->len += n;
-    if (c->n) {
-        const size_t take = n < 64 - c->n ? n : 64 - c->n;
-        memcpy(c->buf + c->n, p, take);
-        c->n += take; p += take; n -= take;
-        if (c->n < 64) return;
-        sha1_block(c, c->buf);
-        c->n = 0;
-    }
-    for (; n >= 64; p += 64, n -= 64) sha1_block(c, p);
-    memcpy(c->buf, p, n);
-    c->n = n;
-}
-
-static void sha1_final(sha1_ctx* c, uint8_t out[20])
-{
-    const uint64_t bits = c->len * 8;
-    static const uint8_t pad[64] = { 0x80 };
-    sha1_update(c, pad, c->n < 56 ? 56 - c->n : 120 - c->n);
-    uint8_t l[8];
-    for (int i = 0; i < 8; i++) l[i] = (uint8_t)(bits >> (56 - i * 8));
-    sha1_update(c, l, 8);
-    for (int i = 0; i < 5; i++) { out[i * 4] = (uint8_t)(c->h[i] >> 24); out[i * 4 + 1] = (uint8_t)(c->h[i] >> 16);
-                                  out[i * 4 + 2] = (uint8_t)(c->h[i] >> 8); out[i * 4 + 3] = (uint8_t)c->h[i]; }
-}
-
 static void hmac_sha1(const uint8_t* key, size_t key_len, const uint8_t* m, size_t n, uint8_t out[20])
 {
     uint8_t ipad[64], opad[64], inner[20];
@@ -129,9 +73,9 @@ static void hmac_sha1(const uint8_t* key, size_t key_len, const uint8_t* m, size
         ipad[i] = k ^ 0x36;
         opad[i] = k ^ 0x5C;
     }
-    sha1_ctx c;
-    sha1_init(&c); sha1_update(&c, ipad, 64); sha1_update(&c, m, n); sha1_final(&c, inner);
-    sha1_init(&c); sha1_update(&c, opad, 64); sha1_update(&c, inner, 20); sha1_final(&c, out);
+    ps3_sha1_ctx c;
+    ps3_sha1_init(&c); ps3_sha1_update(&c, ipad, 64); ps3_sha1_update(&c, m, n); ps3_sha1_final(&c, inner);
+    ps3_sha1_init(&c); ps3_sha1_update(&c, opad, 64); ps3_sha1_update(&c, inner, 20); ps3_sha1_final(&c, out);
 }
 
 static uint8_t s_klic[16][16];
@@ -381,6 +325,13 @@ static int unlock_with_exdata(npdrm_file* d, const char* exdata_dir, uint8_t* ra
     return 0;
 }
 
+static void npdrm_free(npdrm_file* d)
+{
+    free(d->plain);
+    free(d->enc);
+    free(d);
+}
+
 int npdrm_is_npd(ps3_vfile* f)
 {
     uint8_t m[4];
@@ -438,9 +389,7 @@ PS3_AES_TARGET static npdrm_file* npdrm_open_ex(ps3_vfile* f, const char* exdata
     if (!unlock_with_exdata(d, exdata, rap_out)) goto fail;
     return d;
 fail:
-    free(d->plain);
-    free(d->enc);
-    free(d);
+    npdrm_free(d);
     return NULL;
 }
 
@@ -449,45 +398,35 @@ npdrm_file* npdrm_open(ps3_vfile* f)
     return npdrm_open_ex(f, NULL, NULL);
 }
 
-int npdrm_check_vfile(ps3_vfile* f, const char* exdata_host_dir, char cid_out[49])
+static int needs_rap(ps3_vfile* f, char cid_out[49])
 {
-    if (cid_out) cid_out[0] = 0;
-    if (!f || !npdrm_is_npd(f)) return 0;
     uint8_t hdr[0x90];
     if (ps3_vfile_seek(f, 0, SEEK_SET) || ps3_vfile_read(hdr, sizeof hdr, f) != sizeof hdr) return 0;
-    const uint32_t license = ps3_be32(hdr + 8);
-    const uint32_t flags = ps3_be32(hdr + 0x80);
-    if ((flags & (FLAG_DEBUG | FLAG_SDAT)) || (license & 3) == 3) return 0;
+    if ((ps3_be32(hdr + 0x80) & (FLAG_DEBUG | FLAG_SDAT)) || (ps3_be32(hdr + 8) & 3) == 3) return 0;
     if (cid_out) {
         memcpy(cid_out, hdr + 0x10, 48);
         cid_out[48] = 0;
     }
+    return 1;
+}
+
+int npdrm_check_vfile(ps3_vfile* f, const char* exdata_host_dir, char cid_out[49])
+{
+    if (cid_out) cid_out[0] = 0;
+    if (!f || !npdrm_is_npd(f) || !needs_rap(f, cid_out)) return 0;
     npdrm_file* d = npdrm_open_ex(f, exdata_host_dir, NULL);
     if (!d) return 1;
-    free(d->plain);
-    free(d->enc);
-    free(d);
+    npdrm_free(d);
     return 0;
 }
 
 int npdrm_find_rap_in_dir(ps3_vfile* f, const char* dir, uint8_t rap_out[16], char cid_out[49])
 {
     if (cid_out) cid_out[0] = 0;
-    if (!f || !dir || !*dir || !rap_out || !npdrm_is_npd(f)) return 0;
-    uint8_t hdr[0x90];
-    if (ps3_vfile_seek(f, 0, SEEK_SET) || ps3_vfile_read(hdr, sizeof hdr, f) != sizeof hdr) return 0;
-    const uint32_t license = ps3_be32(hdr + 8);
-    const uint32_t flags = ps3_be32(hdr + 0x80);
-    if ((flags & (FLAG_DEBUG | FLAG_SDAT)) || (license & 3) == 3) return 0;
-    if (cid_out) {
-        memcpy(cid_out, hdr + 0x10, 48);
-        cid_out[48] = 0;
-    }
+    if (!f || !dir || !*dir || !rap_out || !npdrm_is_npd(f) || !needs_rap(f, cid_out)) return 0;
     npdrm_file* d = npdrm_open_ex(f, dir, rap_out);
     if (!d) return 0;
-    free(d->plain);
-    free(d->enc);
-    free(d);
+    npdrm_free(d);
     return 1;
 }
 
@@ -516,9 +455,7 @@ void npdrm_close(npdrm_file* d)
 {
     if (!d) return;
     ps3_vfile_close(d->f);
-    free(d->plain);
-    free(d->enc);
-    free(d);
+    npdrm_free(d);
 }
 
 int npdrm_license_available(const char* host_path, const uint8_t* klicensee)

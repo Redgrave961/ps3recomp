@@ -7,13 +7,13 @@
 #include <string.h>
 #include <stdlib.h>
 #include "ps3emu/log_first.h"
+#include "../../runtime/platform/ps3_sync.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
 #include <pthread.h>
-#include <sched.h>
 #include <unistd.h>
 #endif
 
@@ -28,10 +28,21 @@ static void slot_unlock(void) { pthread_mutex_unlock(&s_slot_lock); }
 #endif
 
 #define PS3_EXIT_HOOKS 8
+#define PS3_EXIT_GRACE_MS 5000
 
 static void (*s_exit_hooks[PS3_EXIT_HOOKS])(void);
 static int s_exit_hook_count;
 static int s_exiting;
+static _Thread_local int t_exiting;
+
+static _Noreturn void exit_now(int code)
+{
+    fflush(NULL);
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+#endif
+    _exit(code);
+}
 
 void ps3_process_at_exit(void (*hook)(void))
 {
@@ -41,14 +52,15 @@ void ps3_process_at_exit(void (*hook)(void))
 
 void ps3_process_exit(int code)
 {
+    if (t_exiting) exit_now(code);
+    t_exiting = 1;
     if (__atomic_exchange_n(&s_exiting, 1, __ATOMIC_ACQ_REL)) {
-        for (;;) {
 #ifdef _WIN32
-            Sleep(INFINITE);
+        Sleep(PS3_EXIT_GRACE_MS);
 #else
-            pause();
+        usleep(PS3_EXIT_GRACE_MS * 1000);
 #endif
-        }
+        exit_now(code);
     }
     ps3_savedata_shutdown();
     const int registered = __atomic_load_n(&s_exit_hook_count, __ATOMIC_ACQUIRE);
@@ -56,11 +68,7 @@ void ps3_process_exit(int code)
         void (*hook)(void) = __atomic_load_n(&s_exit_hooks[i], __ATOMIC_ACQUIRE);
         if (hook) hook();
     }
-    fflush(NULL);
-#ifdef _WIN32
-    TerminateProcess(GetCurrentProcess(), (UINT)code);
-#endif
-    _exit(code);
+    exit_now(code);
 }
 
 void sys_process_exit(s32 exitcode)
@@ -88,7 +96,6 @@ static inline void* yz_g2h(const void* g)
 
 static int yz_format(char* out, size_t cap, const char* fmt, va_list ap)
 {
-    extern u8* vm_base;
     size_t p = 0;
     if (!out || !cap) return 0;
     if (!fmt) { out[0] = 0; return 0; }
@@ -230,11 +237,7 @@ s32 sys_ppu_thread_once(u32 once_ctrl_ea, u32 init_opd)
             break;
         }
         slot_unlock();
-#ifdef _WIN32
-        SwitchToThread();
-#else
-        sched_yield();
-#endif
+        ps3_futex_wait((volatile uint32_t*)(vm_base + once_ctrl_ea), __builtin_bswap32(2u), 0);
     }
 
     if (init_opd && g_ps3_guest_caller) {
@@ -247,6 +250,7 @@ s32 sys_ppu_thread_once(u32 once_ctrl_ea, u32 init_opd)
     slot_lock();
     vm_write32(once_ctrl_ea, 1u);
     slot_unlock();
+    ps3_futex_wake_all((volatile uint32_t*)(vm_base + once_ctrl_ea));
     return CELL_OK;
 }
 

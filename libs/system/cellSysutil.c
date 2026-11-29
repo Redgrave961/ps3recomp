@@ -8,10 +8,10 @@
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 #include <errno.h>
-#include <sys/stat.h>
 
 #include "../../runtime/platform/ps3_utf8_fs.h"
 int sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_size);
+void cellMsgDialog_tick(void);
 
 extern void vm_write8(uint64_t addr, uint8_t v);
 extern void vm_write32(uint64_t addr, uint32_t v);
@@ -22,7 +22,6 @@ ps3_guest_caller_fn g_ps3_guest_caller = NULL;
 typedef struct {
     uint32_t            guest_opd;
     uint32_t            userdata;
-    int                 registered;
 } SysutilCallbackSlot;
 
 static SysutilCallbackSlot s_callbacks[CELL_SYSUTIL_MAX_CALLBACKS];
@@ -113,8 +112,6 @@ static void drain_guest_completions(void)
     draining = 0;
 }
 
-static char s_cache_path[CELL_SYSCACHE_PATH_MAX];
-
 s32 cellSysutilRegisterCallback(s32 slot, CellSysutilCallback func, void* userdata)
 {
     uint32_t func_addr     = (uint32_t)(uintptr_t)func;
@@ -126,17 +123,8 @@ s32 cellSysutilRegisterCallback(s32 slot, CellSysutilCallback func, void* userda
     if (slot < 0 || slot >= CELL_SYSUTIL_MAX_CALLBACKS)
         return CELL_SYSUTIL_ERROR_NUM;
 
-    if (func_addr == 0) {
-        s_callbacks[slot].guest_opd  = 0;
-        s_callbacks[slot].userdata   = 0;
-        s_callbacks[slot].registered = 0;
-        return CELL_OK;
-    }
-
-    s_callbacks[slot].guest_opd  = func_addr;
-    s_callbacks[slot].userdata   = userdata_addr;
-    s_callbacks[slot].registered = 1;
-
+    s_callbacks[slot].guest_opd = func_addr;
+    s_callbacks[slot].userdata  = userdata_addr;
     return CELL_OK;
 }
 
@@ -147,10 +135,8 @@ s32 cellSysutilUnregisterCallback(s32 slot)
     if (slot < 0 || slot >= CELL_SYSUTIL_MAX_CALLBACKS)
         return CELL_SYSUTIL_ERROR_NUM;
 
-    s_callbacks[slot].guest_opd  = 0;
-    s_callbacks[slot].userdata   = 0;
-    s_callbacks[slot].registered = 0;
-
+    s_callbacks[slot].guest_opd = 0;
+    s_callbacks[slot].userdata  = 0;
     return CELL_OK;
 }
 
@@ -158,13 +144,11 @@ static int s_pump_seen = 0;
 
 s32 cellSysutilCheckCallback(void)
 {
-    { extern void cellMsgDialog_tick(void); cellMsgDialog_tick(); }
+    cellMsgDialog_tick();
     drain_guest_completions();
-    {
-      if (!s_pump_seen) {
-          s_pump_seen = 1;
-          printf("[cellSysutil] CheckCallback: the title pumps sysutil%c", 10);
-      }
+    if (!s_pump_seen) {
+        s_pump_seen = 1;
+        printf("[cellSysutil] CheckCallback: the title pumps sysutil\n");
     }
     for (;;) {
         COMPLETION_LOCK();
@@ -177,7 +161,6 @@ s32 cellSysutilCheckCallback(void)
         COMPLETION_UNLOCK();
 
         if (e.slot < 0 || e.slot >= CELL_SYSUTIL_MAX_CALLBACKS) continue;
-        if (!s_callbacks[e.slot].registered) continue;
         if (!s_callbacks[e.slot].guest_opd) continue;
 
         if (g_ps3_guest_caller) {
@@ -342,25 +325,27 @@ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
     case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:
         v = CELL_SYSUTIL_ENTER_BUTTON_ASSIGN_CROSS;
         break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:    v = 0; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:    v = 0; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_TIMEZONE:       v = 0; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_SUMMERTIME:     v = 0; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_GAME_PARENTAL_LEVEL:           v = 0; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_GAME_PARENTAL_LEVEL0_RESTRICT: v = 0; break;
     case CELL_SYSUTIL_SYSTEMPARAM_ID_LICENSE_AREA: {
         const char* e = getenv("PS3_LICENSE_AREA");
         v = (e && *e) ? (s32)atoi(e) : CELL_SYSUTIL_LICENSE_AREA_A;
         break;
     }
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:   v = 1; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:  v = 0; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:     v = 1; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:  v = 0; break;
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:    v = 0; break;
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USER_HAS_NP_ACCOUNT:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_RUMBLE:
+        v = 1;
+        break;
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_DATE_FORMAT:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_TIME_FORMAT:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_TIMEZONE:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_SUMMERTIME:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_GAME_PARENTAL_LEVEL:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_GAME_PARENTAL_LEVEL0_RESTRICT:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_CAMERA_PLFREQ:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_KEYBOARD_TYPE:
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_PAD_AUTOOFF:
+        break;
     default:
         printf("[cellSysutil] GetSystemParamInt: unknown id 0x%04X\n", id);
-        v = 0;
         break;
     }
 
@@ -373,27 +358,17 @@ s32 cellSysutilGetSystemParamString(s32 id, u32 buf_ea, u32 bufsize)
     if (!buf_ea || bufsize == 0)
         return CELL_SYSUTIL_ERROR_VALUE;
 
+    const char* s = "";
     switch (id) {
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME: {
-        const char* s = "ps3recomp_user";
-        u32 i;
-        for (i = 0; s[i] && i < bufsize - 1; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
-        vm_write8(buf_ea + i, 0);
-        break;
-    }
-    case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME: {
-        const char* s = "User";
-        u32 i;
-        for (i = 0; s[i] && i < bufsize - 1; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
-        vm_write8(buf_ea + i, 0);
-        break;
-    }
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_NICKNAME:         s = "ps3recomp_user"; break;
+    case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME: s = "User"; break;
     default:
         printf("[cellSysutil] GetSystemParamString: unknown id 0x%04X\n", id);
-        vm_write8(buf_ea, 0);
         break;
     }
-
+    u32 i;
+    for (i = 0; s[i] && i < bufsize - 1; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
+    vm_write8(buf_ea + i, 0);
     return CELL_OK;
 }
 
@@ -408,24 +383,22 @@ s32 cellSysCacheMount(char* param)
     cache_id[32] = '\0';
     printf("[cellSysutil] SysCacheMount(id='%s')\n", cache_id);
 
-    snprintf(s_cache_path, CELL_SYSCACHE_PATH_MAX, "/dev_hdd1/cache/%s", cache_id);
-    size_t n = strlen(s_cache_path);
-    if (n > 135) n = 135;
-    memcpy(vm_base + ea + 0x20, s_cache_path, n);
-    vm_base[ea + 0x20 + n] = '\0';
+    char gpath[64];
+    snprintf(gpath, sizeof gpath, "/dev_hdd1/cache/%s", cache_id);
+    const size_t n = strlen(gpath);
+    memcpy(vm_base + ea + 0x20, gpath, n + 1);
 
-    { const char* root = getenv("PS3_HDD1_ROOT");
-      if (root && *root) {
-          char gpath[512], hpath[1024];
-          if (sys_fs_translate_path("/dev_hdd1/cache", hpath, (int)sizeof hpath)) ps3_utf8_mkdir(hpath);
-          snprintf(gpath, sizeof gpath, "/dev_hdd1/cache/%s", cache_id);
-          if (!sys_fs_translate_path(gpath, hpath, (int)sizeof hpath))
-              printf("[cellSysutil] SysCacheMount: host path for %s is too long\n", gpath);
-          else if (ps3_utf8_mkdir(hpath) == 0 || errno == EEXIST)
-              printf("[cellSysutil] SysCacheMount: host cache dir %s ready\n", hpath);
-          else
-              printf("[cellSysutil] SysCacheMount: host cache dir %s NOT created (errno=%d)\n",
-                     hpath, errno); } }
-
+    const char* root = getenv("PS3_HDD1_ROOT");
+    if (root && *root) {
+        char hpath[1024];
+        if (sys_fs_translate_path("/dev_hdd1/cache", hpath, (int)sizeof hpath)) ps3_utf8_mkdir(hpath);
+        if (!sys_fs_translate_path(gpath, hpath, (int)sizeof hpath))
+            printf("[cellSysutil] SysCacheMount: host path for %s is too long\n", gpath);
+        else if (ps3_utf8_mkdir(hpath) == 0 || errno == EEXIST)
+            printf("[cellSysutil] SysCacheMount: host cache dir %s ready\n", hpath);
+        else
+            printf("[cellSysutil] SysCacheMount: host cache dir %s NOT created (errno=%d)\n",
+                   hpath, errno);
+    }
     return CELL_OK;
 }

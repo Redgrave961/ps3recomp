@@ -13,8 +13,7 @@ from dataclasses import dataclass, field
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from ppu_disasm import (Instruction, disassemble_bytes, detect_functions,
-                            decode, sign_extend, bits, bit)
+    from ppu_disasm import Instruction, disassemble_bytes, detect_functions
 except ImportError:
     print("Error: ppu_disasm.py must be in the same directory.", file=sys.stderr)
     sys.exit(1)
@@ -1566,7 +1565,6 @@ def drop_callee_saves(func, body: list[str], starts: list[int], by_addr: dict, s
 
     drop_strs = set()
     for off, reg in func.cs_paired:
-        o = int(off, 0)
         save = f"vm_write64(ctx->gpr[1] + {off}, ctx->gpr[{reg}]);"
         save_norms = [no for _, no, _, _, _, s in norm_mem if s == save]
         if len(save_norms) != 1 or stripped.count(save) != 1:
@@ -1576,7 +1574,6 @@ def drop_callee_saves(func, body: list[str], starts: list[int], by_addr: dict, s
         if all(e <= no - 8 for e in norm_escaped) and len(hits) == 1:
             drop_strs.add(save)
     for off, reg in func.csf_paired:
-        o = int(off, 0)
         save = f"{{ uint64_t tmp; memcpy(&tmp, &ctx->fpr[{reg}], 8); vm_write64(ctx->gpr[1] + {off}, tmp); }}"
         save_norms = [no for _, no, _, _, _, s in norm_mem if s == save]
         if len(save_norms) != 1 or stripped.count(save) != 1:
@@ -2144,7 +2141,6 @@ class PPULifter:
     def _translate_op(self, insn: Instruction, func: LiftedFunction) -> str:
         mn = insn.mnemonic
         ops = _parse_operands(insn.operands)
-        addr = insn.addr
 
         if insn.raw is not None and (insn.raw >> 26) == 4:
             v = self._vmx_helper(insn)
@@ -3389,7 +3385,6 @@ class PPULifter:
             self._register_continuation(tail_func)
 
         if gap_targets:
-            import bisect
             boundaries = sorted(
                 {f.start_addr for f in self.functions} | set(gap_targets))
             text_hi = max((f.end_addr for f in self.functions), default=0)

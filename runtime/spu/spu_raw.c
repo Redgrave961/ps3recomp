@@ -60,6 +60,12 @@ typedef struct raw_spu {
 
 static raw_spu s_spu[SPU_RAW_COUNT];
 
+static void raw_int_raise(raw_spu* s, uint32_t bits)
+{
+    if (__atomic_or_fetch(&s->int_stat, bits, __ATOMIC_SEQ_CST) & s->int_mask)
+        ps3_intr_raise(s->intrtag);
+}
+
 #define SPU_RAW_REG_PAGES 0x43000u
 #define SPU_RAW_REG_SPAN  0x2000u
 
@@ -123,8 +129,7 @@ static void raw_out_mbox_hook(uint32_t group, uint32_t spu_id, int is_intr, uint
     if (spu_id < SPU_RAW_COUNT && s_spu[spu_id].used && s_spu[spu_id].ctx) {
         raw_spu* s = &s_spu[spu_id];
         be32_store(s->base + SPU_RAW_OUT_MBOX, v);
-        s->int_stat |= is_intr ? 0x1u : 0x10u;
-        if (s->int_stat & s->int_mask) ps3_intr_raise(s->intrtag);
+        raw_int_raise(s, is_intr ? 0x1u : 0x10u);
         publish(s);
         return;
     }
@@ -190,6 +195,8 @@ static void raw_spu_run(raw_spu* s)
     publish(s);
 
     int halted = spu_run_with_halt(s->entry, c);
+    spu_coh_unregister(c);
+    spu_mfc_release(c);
 
     if (c->stop_request) {
         c->status = SPU_STATUS_STOPPED;
@@ -197,15 +204,12 @@ static void raw_spu_run(raw_spu* s)
         fprintf(stderr, "[spu-raw] spu%u stopped by RunCntl at pc=0x%05X\n",
                 (unsigned)(s - s_spu), (unsigned)(c->pc & SPU_LS_MASK));
         fflush(stderr);
-        spu_coh_unregister(c);
-        spu_mfc_release(c);
         raw_spu_stopped(s);
         return;
     }
 
     c->status = SPU_STATUS_STOPPED_BY_STOP | (c->stop_code << 16);
-    s->int_stat |= 0x2u;
-    if (s->int_stat & s->int_mask) ps3_intr_raise(s->intrtag);
+    raw_int_raise(s, 0x2u);
     publish(s);
     raw_spu_stopped(s);
 
@@ -365,7 +369,7 @@ void spu_raw_reg_store(uint32_t ea, uint32_t val, int width)
     case SPU_RAW_SIG_NOTIFY2:
         if (s->ctx) {
             int i = (off == SPU_RAW_SIG_NOTIFY1) ? 0 : 1;
-            spu_channel_write(&s->ctx->ch_sig_notify[i], val);
+            spu_channel_signal(&s->ctx->ch_sig_notify[i], val, 0);
             spu_ch_wake(s->ctx);
         }
         break;
@@ -604,7 +608,7 @@ static int64_t sc_raw_spu_get_int_mask(ppu_context* ctx)
 static int64_t sc_raw_spu_set_int_stat(ppu_context* ctx)
 {
     uint32_t n = (uint32_t)ctx->gpr[3];
-    if (n < SPU_RAW_COUNT) s_spu[n].int_stat &= ~(uint32_t)ctx->gpr[5];
+    if (n < SPU_RAW_COUNT) __atomic_fetch_and(&s_spu[n].int_stat, ~(uint32_t)ctx->gpr[5], __ATOMIC_SEQ_CST);
     return CELL_OK;
 }
 
@@ -614,7 +618,7 @@ static int64_t sc_raw_spu_get_int_stat(ppu_context* ctx)
     uint32_t out_ea = (uint32_t)ctx->gpr[5];
     if (n < SPU_RAW_COUNT && out_ea) {
         be32_store(out_ea + 0, 0);
-        be32_store(out_ea + 4, s_spu[n].int_stat & s_spu[n].int_mask);
+        be32_store(out_ea + 4, __atomic_load_n(&s_spu[n].int_stat, __ATOMIC_SEQ_CST) & s_spu[n].int_mask);
     }
     return CELL_OK;
 }

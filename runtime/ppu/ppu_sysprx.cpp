@@ -61,10 +61,11 @@ static int sys_time_get_system_time_fast(ppu_context* ctx)
     return 1;
 }
 
+extern "C" int ppu_thread_is_stack(uint32_t ea);
+
 static void sys_process_is_stack(ppu_context* ctx)
 {
-    uint32_t a = (uint32_t)ctx->gpr[3];
-    ctx->gpr[3] = (a >= 0x0E000000u && a < 0x10000000u) ? 1 : 0;
+    ctx->gpr[3] = (uint64_t)ppu_thread_is_stack((uint32_t)ctx->gpr[3]);
 }
 
 #define LWM_OWNER  0x00
@@ -354,14 +355,11 @@ static void sys_lwcond_wait(ppu_context* ctx)
     uint64_t rc = CELL_OK_V;
     if (!ps3_waiter_sleep(&w, deadline)) {
         ps3_park_lock2(bc, bm);
-        bool owned = false;
-        if (w.key == lwcond) {
-            ps3_waitq_remove(&bc->q, &w);
-            rc = err(CELL_ETIMEDOUT_V);
-            owned = lwm_own_or_queue(bm, lwm, &w);
-        }
+        const bool timed_out = w.key == lwcond && ps3_waitq_remove(&bc->q, &w);
+        const bool owned = timed_out && lwm_own_or_queue(bm, lwm, &w);
         ps3_park_unlock2(bc, bm);
         if (!owned) ps3_waiter_sleep(&w, 0);
+        if (timed_out) rc = err(CELL_ETIMEDOUT_V);
     }
     vm_write32(lwm + LWM_RECUR, recursion);
     ctx->gpr[3] = rc;

@@ -10,7 +10,7 @@ the runtime library on its own.
 | Tool | Version | Purpose |
 |------|---------|---------|
 | CMake | 3.20+ | Build system generator |
-| Ninja | any | Generator used by the port and CI |
+| Ninja | any | Generator used by the port |
 | llvm-mingw Clang (Windows) / GCC or Clang (Linux) | C17, C++20 | Runtime and HLE modules |
 | Python | 3.10+ | Lifter and generator tools |
 | SDL3, Vulkan-Headers, volk, VulkanMemoryAllocator | | Found with `find_package(... CONFIG REQUIRED)`; vcpkg provides all four |
@@ -63,6 +63,5 @@ records the error count per toolchain; the check fails if a count goes up.
 
 - **Windows** (llvm-mingw): the platform the port runs on. Links `ws2_32`,
   `ole32`, `bcrypt`, `synchronization`.
-- **Linux** (GCC, Clang): the runtime builds and its tests run in CI
-  (`.github/workflows/linux.yml`). Links `Threads::Threads`; `_GNU_SOURCE` is
-  defined for `dladdr`.
+- **Linux** (GCC, Clang): the runtime and its tests build. Links
+  `Threads::Threads`; `_GNU_SOURCE` is defined for `dladdr`.

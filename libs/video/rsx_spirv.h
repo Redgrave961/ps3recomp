@@ -78,7 +78,8 @@ enum rsx_spv_fp_control_bit {
 
 enum rsx_spv_fp_output_bit {
     RSX_SPV_FPOUT_ALPHA_TEST   = 1u << 4,
-    RSX_SPV_FPOUT_ALPHAKILL    = 1u << 5
+    RSX_SPV_FPOUT_ALPHAKILL    = 1u << 5,
+    RSX_SPV_FPOUT_ALPHAKILL_UNIT0 = 1u << 16
 };
 
 enum rsx_spv_fp_state_flag {
@@ -197,6 +198,8 @@ int  rsx_spv_box_down_fs(int scale, rsx_spv_blob* out);
 int  rsx_spv_overlay_vs(rsx_spv_blob* out);
 int  rsx_spv_overlay_fs(rsx_spv_blob* out);
 int  rsx_spv_motion_vectors(rsx_spv_blob* out);
+int  rsx_spv_upscale_alpha(rsx_spv_blob* out);
+int  rsx_spv_rcas_fs(rsx_spv_blob* out);
 void rsx_spv_blob_free(rsx_spv_blob* blob);
 
 #ifdef __cplusplus

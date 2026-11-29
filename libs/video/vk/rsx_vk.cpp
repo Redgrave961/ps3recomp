@@ -8,6 +8,7 @@
 #include "rsx_vk.h"
 #include "vk_device.h"
 #include "vk_renderer.h"
+#include "vk_rcas.h"
 #include "vk_smaa.h"
 #include "vk_trophy_toast.h"
 #include "../../input/pad_bindings.h"
@@ -68,6 +69,53 @@ struct swapchain {
     std::vector<VkImageView> views;
     std::vector<VkSemaphore> ready;
     uint64_t presented = 0;
+    uint64_t waited = 0;
+    bool suboptimal = false;
+    bool after_suboptimal = false;
+};
+
+struct vblank_pll {
+    double nominal = 0.0;
+    double period = 0.0;
+    double anchor = 0.0;
+    uint32_t good = 0;
+    uint32_t bad = 0;
+
+    void reset(double p)
+    {
+        nominal = period = p;
+        anchor = 0.0;
+        good = bad = 0;
+    }
+
+    bool sample(double t)
+    {
+        if (anchor == 0.0) {
+            anchor = t;
+            return false;
+        }
+        const double n = std::round((t - anchor) / period);
+        const double err = t - anchor - n * period;
+        if (n < 0.0 || std::fabs(err) > period * 0.125) {
+            if (++bad >= 8u) {
+                anchor = t;
+                good = bad = 0;
+            }
+            return false;
+        }
+        bad = 0;
+        anchor += n * period + err * 0.05;
+        if (n > 0.0) period = std::clamp(period + err / n * 0.002, nominal * 0.98, nominal * 1.02);
+        return ++good >= 16u;
+    }
+};
+
+struct pacing {
+    std::mutex lock;
+    std::condition_variable cv;
+    uint32_t gen = 0;
+    bool locked = false;
+    double nominal = 0.0;
 };
 
 struct state {
@@ -87,7 +135,11 @@ struct state {
     std::atomic<uint32_t> pixel_h{ 0 };
     std::atomic<bool> resized{ false };
     std::atomic<bool> display_changed{ false };
-    std::atomic<float> refresh{ 0.f };
+    std::atomic<double> refresh{ 0.0 };
+    pacing pace;
+    vblank_pll pll;
+    uint32_t pll_gen = 0;
+    bool suboptimal_rebuild = false;
 
     vk_device d;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -98,6 +150,7 @@ struct state {
     uint64_t submitted = 0;
     vk::renderer r;
     vk::smaa smaa;
+    vk::rcas rcas;
     vk::trophy_toast toast;
 
     slot slots[k_slots];
@@ -115,7 +168,7 @@ struct state {
     present_frame frames[k_present_frames];
     uint32_t frame_index = 0;
     std::atomic<uint32_t> frame_rate{ 0 };
-    std::atomic<bool> replan{ false };
+    std::atomic<bool> replan{ true };
     std::atomic<bool> free_flips{ false };
     std::atomic<rsx_vk_display> display{ RSX_VK_BORDERLESS };
     rsx_vk_display last_fullscreen = RSX_VK_BORDERLESS;
@@ -127,8 +180,10 @@ struct state {
     std::atomic<void (*)(u32, u32)> resize_listener{ nullptr };
     std::atomic<uint64_t> scale{ (3ull << 48) | (1ull << 32) | (3ull << 16) | 1u };
     std::atomic<rsx_vk_aa> aa{ RSX_VK_AA_SMAA };
+    std::atomic<float> sharpness{ 0.f };
     std::atomic<int> upscale{ RSX_VK_UPSCALE_OFF };
     std::atomic<int> upscale_active{ RSX_VK_UPSCALE_OFF };
+    std::atomic<bool> upscale_next{ false };
     std::mutex modes_lock;
     std::vector<rsx_vk_mode> modes;
     rsx_vk_mode desktop_mode{};
@@ -207,8 +262,38 @@ void device_failed(VkResult result, const char* call)
 
 void read_refresh()
 {
-    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g.window));
-    g.refresh = mode ? mode->refresh_rate : 0.f;
+    const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g.window));
+    const double hz = !m ? 0.0
+                      : m->refresh_rate_numerator > 0 && m->refresh_rate_denominator > 0 ? (double)m->refresh_rate_numerator / m->refresh_rate_denominator
+                                                                                        : (double)m->refresh_rate;
+    if (g.refresh.exchange(hz) == hz) return;
+    {
+        std::lock_guard<std::mutex> hold(g.queue_lock);
+        g.replan = true;
+    }
+    g.queue_cv.notify_one();
+}
+
+void display_moved()
+{
+    read_refresh();
+    {
+        std::lock_guard<std::mutex> hold(g.queue_lock);
+        g.display_changed = true;
+        g.resized = true;
+    }
+    g.queue_cv.notify_one();
+}
+
+void pace_sample(vblank_pll& pll, uint32_t& seen, uint64_t t)
+{
+    std::lock_guard<std::mutex> hold(g.pace.lock);
+    if (!g.pace.locked) return;
+    if (seen != g.pace.gen) {
+        seen = g.pace.gen;
+        pll.reset(g.pace.nominal);
+    }
+    if (pll.sample((double)t)) rsx_core_set_frame_limit((u64)std::llround(pll.period), (u64)std::llround(pll.anchor));
 }
 
 vk::ratio clamp_scale(uint32_t num, uint32_t den)
@@ -248,6 +333,15 @@ void compute_scales(vk::scale2d& disp, vk::scale2d& rend, int mode)
     u32 rw = dw, rh = dh;
     g.r.upscale_render_size(dw, dh, mode, rw, rh);
     rend = { clamp_render_scale(rw, 1280u), clamp_render_scale(rh, 720u) };
+}
+
+int ready_upscale(vk::scale2d& disp, vk::scale2d& rend)
+{
+    const int want = supported_upscale(g.upscale.load(std::memory_order_relaxed));
+    compute_scales(disp, rend, want);
+    if (g.r.upscaler_ready(want, disp.x.edge(1280u), disp.y.edge(720u))) return want;
+    rend = disp;
+    return RSX_VK_UPSCALE_OFF;
 }
 
 void read_modes()
@@ -365,21 +459,31 @@ VkPresentModeKHR pick_mode()
     auto has = [&](VkPresentModeKHR m) { return std::find(list.begin(), list.end(), m) != list.end(); };
     if (!g.free_flips) return VK_PRESENT_MODE_FIFO_KHR;
     if (uncapped() && has(VK_PRESENT_MODE_IMMEDIATE_KHR)) return VK_PRESENT_MODE_IMMEDIATE_KHR;
+    const bool latest = g.d.caps.fifo_latest_ready && has(VK_PRESENT_MODE_FIFO_LATEST_READY_KHR);
+    if (g.pace.locked && latest) return VK_PRESENT_MODE_FIFO_LATEST_READY_KHR;
     if (has(VK_PRESENT_MODE_MAILBOX_KHR)) return VK_PRESENT_MODE_MAILBOX_KHR;
-    return g.d.caps.fifo_latest_ready && has(VK_PRESENT_MODE_FIFO_LATEST_READY_KHR) ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    return latest ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR : VK_PRESENT_MODE_FIFO_KHR;
 }
 
 void apply_plan()
 {
-    const float hz = g.refresh.load();
+    const double hz = g.refresh.load();
     const bool flips = g.free_flips;
     const uint32_t cap = flips ? g.frame_rate.load() : 30u;
-    rsx_core_set_frame_limit(flips ? cap : 0);
+    const bool locked = flips && cap && hz > 0.0 && std::fabs((double)cap - hz) <= hz * 0.005;
+    {
+        std::lock_guard<std::mutex> hold(g.pace.lock);
+        g.pace.gen++;
+        g.pace.locked = locked;
+        g.pace.nominal = locked ? 1e9 / hz : 0.0;
+        rsx_core_set_frame_limit(flips && cap ? (u64)std::llround(1e9 / (locked ? hz : (double)cap)) : 0u, 0u);
+    }
+    g.pace.cv.notify_all();
     const VkPresentModeKHR mode = pick_mode();
     if (mode != g.sc.mode) g.resized = true;
-    std::fprintf(stderr, "[vk] %.2f Hz display, %u fps cap: %s, %s\n", hz, cap,
+    std::fprintf(stderr, "[vk] %.3f Hz display, %u fps cap: %s, %s\n", hz, cap,
                  mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : mode == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR ? "fifo latest ready" : "fifo",
-                 !flips ? "59.94 Hz console clock" : !cap ? "uncapped" : "timer limited");
+                 !flips ? "59.94 Hz console clock" : !cap ? "uncapped" : locked ? "locked to vblank" : "timer limited");
 }
 
 void swapchain_destroy(VkSwapchainKHR handle)
@@ -444,7 +548,9 @@ VkResult swapchain_build()
         r = vkCreateSwapchainKHR(g.d.dev, &ci, nullptr, &made);
     }
     swapchain_destroy(std::exchange(g.sc.handle, made));
-    g.sc.presented = 0;
+    g.sc.presented = g.sc.waited = 0;
+    g.sc.suboptimal = false;
+    g.sc.after_suboptimal = std::exchange(g.suboptimal_rebuild, false);
     if (r != VK_SUCCESS) return r;
     uint32_t n = 0;
     r = vkGetSwapchainImagesKHR(g.d.dev, made, &n, nullptr);
@@ -510,9 +616,8 @@ bool presenter_build()
     g.r.resolution_scale = g.r.display_scale;
     if (!g.r.open(g.d, g.timeline, &g.submitted, g.cache_path.c_str())) return false;
     {
-        const int mode = supported_upscale(g.upscale.load(std::memory_order_relaxed));
         vk::scale2d disp, rend;
-        compute_scales(disp, rend, mode);
+        const int mode = ready_upscale(disp, rend);
         g.r.display_scale = disp;
         g.r.resolution_scale = rend;
         g.r.upscale_mode = mode;
@@ -520,6 +625,7 @@ bool presenter_build()
     }
     report_scale();
     g.smaa.create(g.d, g.r.pipeline_cache());
+    g.rcas.create(g.d, g.r.pipeline_cache());
     g.toast.create(g.d, g.r.pipeline_cache());
     return true;
 }
@@ -668,22 +774,38 @@ bool swapchain_extent_changed()
     return extent.width != g.sc.extent.width || extent.height != g.sc.extent.height;
 }
 
+void note_suboptimal()
+{
+    if (std::exchange(g.sc.suboptimal, true)) return;
+    if (g.sc.after_suboptimal && !swapchain_extent_changed()) return;
+    g.suboptimal_rebuild = true;
+    g.resized = true;
+}
+
+void await_present()
+{
+    const bool fifo = g.sc.mode == VK_PRESENT_MODE_FIFO_KHR;
+    if (!g.d.caps.present_wait || !g.sc.handle || g.sc.presented <= g.sc.waited || !(fifo || g.pace.locked)) return;
+    g.sc.waited = g.sc.presented;
+    const uint64_t start = rsx_core_clock_ns();
+    const VkResult w = vkWaitForPresentKHR(g.d.dev, g.sc.handle, g.sc.presented, fifo ? 100000000ull : (uint64_t)g.pace.nominal);
+    if (w < VK_SUCCESS) swapchain_failed(w, "vkWaitForPresentKHR");
+    const uint64_t done = rsx_core_clock_ns();
+    if (w >= VK_SUCCESS && w != VK_TIMEOUT && done - start > 100000u) pace_sample(g.pll, g.pll_gen, done);
+}
+
 bool present_image(slot& s)
 {
-    if (!g.sc.handle || !g.sc.extent.width || !g.sc.extent.height) {
-        s.released = 0;
-        return false;
-    }
+    if (!g.sc.handle || !g.sc.extent.width || !g.sc.extent.height) return false;
     present_frame& f = g.frames[g.frame_index];
     timeline_wait(g.present_timeline, f.done);
     uint32_t index = 0;
     const VkResult a = vkAcquireNextImageKHR(g.d.dev, g.sc.handle, 100000000ull, f.acquired, VK_NULL_HANDLE, &index);
     if (a != VK_SUCCESS && a != VK_SUBOPTIMAL_KHR) {
         if (a != VK_TIMEOUT && a != VK_NOT_READY) swapchain_failed(a, "vkAcquireNextImageKHR");
-        s.released = 0;
         return false;
     }
-    if (a == VK_SUBOPTIMAL_KHR && swapchain_extent_changed()) g.resized = true;
+    if (a == VK_SUBOPTIMAL_KHR) note_suboptimal();
     vk_must(g.d, vkResetCommandPool(g.d.dev, f.pool, 0), "vkResetCommandPool");
     record_present(f.cmd, s, g.sc.images[index], g.sc.views[index]);
 
@@ -718,11 +840,6 @@ bool present_image(slot& s)
     pi.swapchainCount = 1;
     pi.pSwapchains = &g.sc.handle;
     pi.pImageIndices = &index;
-    timeline_wait(g.timeline, s.rendered);
-    if (g.d.caps.present_wait && g.sc.presented && g.sc.mode == VK_PRESENT_MODE_FIFO_KHR) {
-        const VkResult w = vkWaitForPresentKHR(g.d.dev, g.sc.handle, g.sc.presented, 100000000ull);
-        if (w < VK_SUCCESS) swapchain_failed(w, "vkWaitForPresentKHR");
-    }
     vk_submit(g.d, si);
     VkResult r;
     {
@@ -767,11 +884,8 @@ bool present_image(slot& s)
     f.done = value;
     s.released.store(value, std::memory_order_release);
     g.frame_index = (g.frame_index + 1u) % k_present_frames;
-    if (r == VK_SUBOPTIMAL_KHR) {
-        if (swapchain_extent_changed()) g.resized = true;
-    } else if (r != VK_SUCCESS) {
-        swapchain_failed(r, "vkQueuePresentKHR");
-    }
+    if (r == VK_SUBOPTIMAL_KHR) note_suboptimal();
+    else if (r != VK_SUCCESS) swapchain_failed(r, "vkQueuePresentKHR");
 
     static bool first = true;
     if (first) {
@@ -789,6 +903,7 @@ void present_main()
     uint32_t failures = 0;
     std::chrono::steady_clock::time_point retry{};
     for (;;) {
+        await_present();
         uint64_t tick;
         {
             std::unique_lock<std::mutex> hold(g.queue_lock);
@@ -798,7 +913,7 @@ void present_main()
             tick = g.tick;
         }
         if (g.display_changed.exchange(false)) {
-            read_refresh();
+            g.sc.format.format = VK_FORMAT_UNDEFINED;
             g.replan = true;
         }
         if (g.replan.exchange(false)) apply_plan();
@@ -895,21 +1010,76 @@ bool vulkan_open()
 #endif
     mark("window");
     g.d.fatal = device_failed;
-    if (!vk_instance_create(g.d, ext, (uint32_t)std::size(ext))) return false;
+    if (!vk_instance_create(g.d, ext, (uint32_t)std::size(ext), vk::ngx_vulkan_extensions(VK_NULL_HANDLE, VK_NULL_HANDLE, g.cache_path))) return false;
     mark("instance");
     g.surface = create_surface();
     if (!g.surface) {
         std::fprintf(stderr, "[vk] surface creation failed\n");
         return false;
     }
-    if (!vk_device_create(g.d, g.surface)) return false;
+    if (!vk_device_create(g.d, g.surface, [](VkPhysicalDevice gpu) { return vk::ngx_vulkan_extensions(g.d.instance, gpu, g.cache_path); })) return false;
     mark("device");
     if (!presenter_build()) return false;
     mark("renderer");
     read_refresh();
-    apply_plan();
     return true;
 }
+
+#ifdef _WIN32
+struct kmt_open_adapter {
+    HDC dc;
+    UINT adapter;
+    LUID luid;
+    UINT source;
+};
+
+struct kmt_vblank {
+    UINT adapter;
+    UINT device;
+    UINT source;
+};
+
+void vblank_main(HWND hwnd)
+{
+    ps3_thread_name("vk vblank");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    const HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+    const auto open = gdi ? reinterpret_cast<LONG(APIENTRY*)(kmt_open_adapter*)>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromHdc")) : nullptr;
+    const auto wait = gdi ? reinterpret_cast<LONG(APIENTRY*)(const kmt_vblank*)>(GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent")) : nullptr;
+    const auto close = gdi ? reinterpret_cast<LONG(APIENTRY*)(const UINT*)>(GetProcAddress(gdi, "D3DKMTCloseAdapter")) : nullptr;
+    if (!open || !wait || !close) return;
+    vblank_pll pll;
+    uint32_t seen = 0, opened = 0;
+    kmt_vblank vb{};
+    for (;;) {
+        uint32_t gen;
+        {
+            std::unique_lock<std::mutex> hold(g.pace.lock);
+            g.pace.cv.wait(hold, [] { return g.pace.locked; });
+            gen = g.pace.gen;
+        }
+        if (gen != opened) {
+            if (vb.adapter) close(&vb.adapter);
+            vb = {};
+            opened = gen;
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof mi;
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+                if (const HDC dc = CreateDCW(nullptr, mi.szDevice, nullptr, nullptr)) {
+                    kmt_open_adapter oa{ dc, 0, {}, 0 };
+                    if (open(&oa) == 0) vb = { oa.adapter, 0, oa.source };
+                    DeleteDC(dc);
+                }
+        }
+        if (!vb.adapter || wait(&vb) != 0) {
+            opened = 0;
+            Sleep(100);
+            continue;
+        }
+        pace_sample(pll, seen, rsx_core_clock_ns());
+    }
+}
+#endif
 
 void update_hidden()
 {
@@ -950,6 +1120,10 @@ void window_main()
     }
     if (!ok) start_failed();
     std::thread(present_main).detach();
+#ifdef _WIN32
+    if (!g.d.caps.present_wait)
+        std::thread(vblank_main, static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(g.window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))).detach();
+#endif
     {
         std::lock_guard<std::mutex> hold(g.lock);
         g.ready = true;
@@ -1031,16 +1205,12 @@ void window_main()
         case SDL_EVENT_DISPLAY_REMOVED:
         case SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED:
             read_modes();
+            read_refresh();
             break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
             read_modes();
-            {
-                std::lock_guard<std::mutex> hold(g.queue_lock);
-                g.display_changed = true;
-                g.resized = true;
-            }
-            g.queue_cv.notify_one();
+            display_moved();
             break;
         case SDL_EVENT_WINDOW_SHOWN:
         case SDL_EVENT_WINDOW_HIDDEN:
@@ -1050,24 +1220,15 @@ void window_main()
             break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             update_hidden();
-            if (g.display == RSX_VK_FULLSCREEN) {
-                std::lock_guard<std::mutex> hold(g.queue_lock);
-                g.display_changed = true;
-                g.resized = true;
-                g.queue_cv.notify_one();
-            }
+            if (g.display == RSX_VK_FULLSCREEN) display_moved();
+            else read_refresh();
             break;
         case SDL_EVENT_WINDOW_MINIMIZED:
         case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
         case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
             update_hidden();
-            {
-                std::lock_guard<std::mutex> hold(g.queue_lock);
-                g.display_changed = true;
-                g.resized = true;
-            }
-            g.queue_cv.notify_one();
+            display_moved();
             break;
         case SDL_EVENT_KEY_DOWN:
             if (e.key.repeat) break;
@@ -1121,16 +1282,17 @@ void vk_reset(void*)
     if (stats_on()) g_rsx_cpu_ns.store(thread_cpu_ns(), std::memory_order_relaxed);
     g.r.flip_reset();
     const int prev_mode = g.r.upscale_mode;
-    const int mode = supported_upscale(g.upscale.load(std::memory_order_relaxed));
     vk::scale2d disp, rend;
-    compute_scales(disp, rend, mode);
+    const int mode = ready_upscale(disp, rend);
     g.r.display_scale = disp;
     g.r.upscale_mode = mode;
     g.upscale_active.store(mode, std::memory_order_relaxed);
+    if (mode != prev_mode) g.r.release_upscaler(mode);
     if (rend != g.r.resolution_scale || (prev_mode == RSX_VK_UPSCALE_OFF) != (mode == RSX_VK_UPSCALE_OFF)) {
         g.r.rescale(rend);
         report_scale();
     }
+    g.upscale_next.store(g.r.next_frame_upscaled(), std::memory_order_release);
 }
 
 void vk_sync(void*)
@@ -1202,14 +1364,18 @@ int vk_present(void*, u32, const rsx_display_buffer* db)
     static rsx_vk_aa shown_aa = RSX_VK_AA_OFF;
     static int shown_upscale = RSX_VK_UPSCALE_OFF;
     static vk::scale2d shown_scale;
+    static float shown_sharpness;
     const u64 content = ea ? g.r.content(ea, pitch) : 0;
     const uint64_t fit = g.fit.load(std::memory_order_acquire);
     rsx_vk_aa aa_mode = g.aa.load(std::memory_order_relaxed);
-    if (aa_mode == RSX_VK_AA_OFF && g.upscale.load(std::memory_order_relaxed) != RSX_VK_UPSCALE_OFF && g.r.upscale_mode == RSX_VK_UPSCALE_OFF)
+    if (aa_mode == RSX_VK_AA_OFF && g.upscale.load(std::memory_order_relaxed) != RSX_VK_UPSCALE_OFF &&
+        (g.r.upscale_mode == RSX_VK_UPSCALE_OFF || g.r.last_frame_skipped()))
         aa_mode = RSX_VK_AA_SMAA;
     const int up_mode = g.r.upscale_mode;
     const vk::scale2d cur_scale = g.r.resolution_scale;
-    if (!ea || (content && content == shown && fit == shown_fit && aa_mode == shown_aa && up_mode == shown_upscale && cur_scale == shown_scale)) {
+    const float sharpness = g.sharpness.load(std::memory_order_relaxed);
+    if (!ea || (content && content == shown && fit == shown_fit && aa_mode == shown_aa && up_mode == shown_upscale && cur_scale == shown_scale &&
+                sharpness == shown_sharpness)) {
         g.r.flush();
         return 0;
     }
@@ -1230,7 +1396,8 @@ int vk_present(void*, u32, const rsx_display_buffer* db)
     shown_aa = aa_mode;
     shown_upscale = up_mode;
     shown_scale = cur_scale;
-    const uint32_t sw = std::min(scale.x.edge(w), src ? src->width : 0u), sh = std::min(scale.y.edge(h), src ? src->height : 0u);
+    shown_sharpness = sharpness;
+    const uint32_t sw =std::min(scale.x.edge(w), src ? src->width : 0u), sh = std::min(scale.y.edge(h), src ? src->height : 0u);
     if (!src) {
         g.r.flush();
         return 0;
@@ -1255,8 +1422,10 @@ int vk_present(void*, u32, const rsx_display_buffer* db)
         else span.emplace(g.r, cmd, "present copy %ux%u", sw, sh);
     }
     if (g.smaa.has_staging()) g.smaa.retire_staging(vk_reached(g.d, g.timeline));
-    const bool aa_ok = !g.r.last_frame_upscaled() && aa_mode == RSX_VK_AA_SMAA && src->width == sw && src->height == sh && src->view && is_smaa_source_format(src->format);
-    if (aa_mode == RSX_VK_AA_OFF || g.r.last_frame_upscaled()) g.smaa.release_targets();
+    const bool aa_ok = !g.r.last_frame_dispatched() && aa_mode == RSX_VK_AA_SMAA && src->width == sw && src->height == sh && src->view && is_smaa_source_format(src->format);
+    if (aa_mode == RSX_VK_AA_OFF || g.r.last_frame_dispatched()) g.smaa.release_targets();
+    const bool sharpen = g.r.last_frame_dispatched() && sharpness > 0.f && src->width == sw && src->height == sh && src->view && is_smaa_source_format(src->format);
+    if (sharpness <= 0.f || up_mode == RSX_VK_UPSCALE_OFF) g.rcas.release_target();
     const VkExtent2D present_out = fitted ? out : VkExtent2D{ sw, sh };
     const bool same_size_fmt = sw == present_out.width && sh == present_out.height && src->format == s.format;
     const bool want_present_filter = !same_size_fmt && s.view && src->view && src->width == sw && src->height == sh &&
@@ -1265,17 +1434,19 @@ int vk_present(void*, u32, const rsx_display_buffer* db)
     VkImage blit_src = src->handle;
     VkImageView sample_src = VK_NULL_HANDLE;
     bool filtered = false;
-    if (aa_ok) {
+    if (aa_ok || sharpen) {
         vk::renderer::barrier(cmd, *src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        const bool direct_smaa = same_size_fmt && !want_present_filter && s.view;
-        const vk::smaa::output res = g.smaa.record(cmd, src->view, src->format, sw, sh, want_present_filter, g.submitted + 1u,
-                                                   direct_smaa ? s.image : VK_NULL_HANDLE, direct_smaa ? s.view : VK_NULL_HANDLE);
+        const bool direct = same_size_fmt && !want_present_filter && s.view;
+        const VkImage direct_img = direct ? s.image : VK_NULL_HANDLE;
+        const VkImageView direct_view = direct ? s.view : VK_NULL_HANDLE;
+        const vk::smaa::output res = sharpen ? g.rcas.record(cmd, src->view, src->format, sw, sh, sharpness, want_present_filter, direct_img, direct_view)
+                                             : g.smaa.record(cmd, src->view, src->format, sw, sh, want_present_filter, g.submitted + 1u, direct_img, direct_view);
         g.r.invalidate_graphics_state();
         if (res.image) {
             blit_src = res.image;
             sample_src = res.view;
-            if (direct_smaa && res.image == s.image) filtered = true;
+            if (direct && res.image == s.image) filtered = true;
         }
     }
     if (want_present_filter) {
@@ -1443,6 +1614,11 @@ extern "C" void rsx_vk_set_aa(enum rsx_vk_aa aa)
     g.aa.store(aa, std::memory_order_relaxed);
 }
 
+extern "C" void rsx_vk_set_sharpness(float sharpness)
+{
+    g.sharpness.store(sharpness, std::memory_order_relaxed);
+}
+
 extern "C" void rsx_vk_set_upscaler(int mode)
 {
     g.upscale.store(mode, std::memory_order_relaxed);
@@ -1451,6 +1627,11 @@ extern "C" void rsx_vk_set_upscaler(int mode)
 extern "C" int rsx_vk_upscaler_active(void)
 {
     return g.upscale_active.load(std::memory_order_relaxed);
+}
+
+extern "C" int rsx_vk_upscale_next(void)
+{
+    return g.upscale_next.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 extern "C" void rsx_vk_on_crash(void)
@@ -1484,10 +1665,11 @@ extern "C" void rsx_vk_upscale_jitter(int mode, u32 render_w, u32 display_w, u32
     if (out_jy) *out_jy = jy;
 }
 
-extern "C" void rsx_vk_upscale_capture_velocity(void)
+extern "C" void rsx_vk_upscale_capture_velocity(int keep_copy)
 {
     if (g.upscale_active.load(std::memory_order_relaxed) == RSX_VK_UPSCALE_OFF) return;
-    rsx_core_call_ordered([](const void*) { g.r.capture_velocity(); }, nullptr, 0);
+    const int keep = keep_copy ? 1 : 0;
+    rsx_core_call_ordered([](const void* p) { g.r.capture_velocity(*static_cast<const int*>(p) != 0); }, &keep, sizeof keep);
 }
 
 extern "C" void rsx_vk_upscale_trigger(const rsx_vk_upscale_frame* frame)

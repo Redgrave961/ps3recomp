@@ -68,14 +68,18 @@ static struct {
     u64 batch;
 
     _Alignas(64) u64 timestamp_last;
+    SRWLOCK display_lock;
     rsx_display_buffer display[8];
     volatile u32 display_mask;
     volatile u32 vsync;
     volatile u32 flip_status;
     volatile u64 last_flip_time;
     volatile u32 frames;
-    volatile u64 frame_period;
     volatile u64 hidden_period;
+
+    _Alignas(64) SRWLOCK limit_lock;
+    u64 frame_period;
+    u64 frame_anchor;
 
     _Alignas(64) SRWLOCK vblank_lock;
     CONDITION_VARIABLE vblank_cv;
@@ -126,6 +130,7 @@ static void rsx_publish_get(void)
 static inline void rsx_publish_get_fast(void)
 {
     __atomic_store_n((u32*)(vm_base + RSX_GET_EA), __builtin_bswap32(s.get), __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (__builtin_expect(__atomic_load_n(&s.get_waiters, __ATOMIC_RELAXED) != 0, 0))
         rsx_publish_get();
 }
@@ -390,21 +395,36 @@ static void rsx_flush(void)
 
 static void rsx_frame_limit(void)
 {
-    const u64 chosen = __atomic_load_n(&s.frame_period, __ATOMIC_ACQUIRE);
+    AcquireSRWLockShared(&s.limit_lock);
+    const u64 chosen = s.frame_period, anchor = s.frame_anchor;
+    ReleaseSRWLockShared(&s.limit_lock);
     const u64 idle = __atomic_load_n(&s.hidden_period, __ATOMIC_ACQUIRE);
     const u64 period = chosen > idle ? chosen : idle;
     if (!period) return;
     static HANDLE timer;
-    static u64 due;
+    static unsigned __int128 due;
     if (!timer) timer = rsx_timer_create();
-    const u64 now = rsx_ticks();
-    due = due + 2u * period < now ? now : due + period;
-    rsx_sleep_until(timer, due);
+    const unsigned __int128 now = (unsigned __int128)rsx_ticks() << 32;
+    due = due + 2u * (unsigned __int128)period < now ? now : due + period;
+    if (anchor && period == chosen) {
+        const unsigned __int128 a = (unsigned __int128)anchor << 32;
+        due = due >= a ? a + (due - a + period / 2u) / period * period : a - (a - due + period / 2u) / period * period;
+    }
+    rsx_sleep_until(timer, (u64)(due >> 32));
+}
+
+static rsx_display_buffer rsx_display_get(u32 id)
+{
+    AcquireSRWLockShared(&s.display_lock);
+    const rsx_display_buffer b = s.display[id];
+    ReleaseSRWLockShared(&s.display_lock);
+    return b;
 }
 
 static void rsx_scanout(u32 buffer)
 {
-    if (s.renderer && s.renderer->present && s.renderer->present(s.renderer->user, buffer, &s.display[buffer])) rsx_frame_limit();
+    const rsx_display_buffer b = rsx_display_get(buffer);
+    if (s.renderer && s.renderer->present && s.renderer->present(s.renderer->user, buffer, &b)) rsx_frame_limit();
 }
 
 static void rsx_flip_done(u32 buffer)
@@ -875,6 +895,7 @@ void rsx_core_init(u32 local_size, u32 main_size)
     s.flip_status = 0;
     memset(s.display, 0, sizeof s.display);
     s.display_mask = 0;
+    InitializeSRWLock(&s.display_lock);
     InitializeSRWLock(&s.vblank_lock);
     InitializeConditionVariable(&s.vblank_cv);
     InitializeSRWLock(&s.irq_lock);
@@ -937,6 +958,13 @@ void rsx_mem_store(u32 ea, const void* src, u32 size)
     for (u32 a = l0; a <= l1 && !reserved; a += 128u) reserved = spu_coh_is_reserved(a);
     if (!reserved) {
         memmove(vm_base + ea, src, size);
+        __atomic_signal_fence(__ATOMIC_SEQ_CST);
+        for (u32 a = l0; a <= l1; a += 128u)
+            if (spu_coh_line_reserved(a)) {
+                spu_lockline_lock(a);
+                spu_coh_notify_write(a);
+                spu_lockline_unlock(a);
+            }
     } else {
         spu_lockline_lock_range(ea, size);
         memmove(vm_base + ea, src, size);
@@ -1039,19 +1067,31 @@ u32 rsx_address(u32 location, u32 offset, u32 size)
 void rsx_core_set_display_buffer(u32 id, const rsx_display_buffer* buffer)
 {
     if (id >= 8u) return;
+    AcquireSRWLockExclusive(&s.display_lock);
     s.display[id] = *buffer;
+    ReleaseSRWLockExclusive(&s.display_lock);
     __atomic_or_fetch(&s.display_mask, 1u << id, __ATOMIC_RELEASE);
 }
 
 int rsx_core_display_buffer(u32 id, rsx_display_buffer* out)
 {
     if (id >= 8u || !(__atomic_load_n(&s.display_mask, __ATOMIC_ACQUIRE) & (1u << id))) return 0;
-    *out = s.display[id];
+    *out = rsx_display_get(id);
     return 1;
 }
 
-void rsx_core_set_hidden_refresh(u32 hz) { __atomic_store_n(&s.hidden_period, hz ? rsx_tick_freq() / hz : 0u, __ATOMIC_RELEASE); }
-void rsx_core_set_frame_limit(u32 hz) { __atomic_store_n(&s.frame_period, hz ? rsx_tick_freq() / hz : 0u, __ATOMIC_RELEASE); }
+u64 rsx_core_clock_ns(void) { return (u64)((unsigned __int128)rsx_ticks() * 1000000000ull / rsx_tick_freq()); }
+void rsx_core_set_hidden_refresh(u32 hz) { __atomic_store_n(&s.hidden_period, hz ? (u64)(((unsigned __int128)rsx_tick_freq() << 32) / hz) : 0u, __ATOMIC_RELEASE); }
+
+void rsx_core_set_frame_limit(u64 period_ns, u64 anchor_ns)
+{
+    const u64 period = (u64)((((unsigned __int128)period_ns * rsx_tick_freq()) << 32) / 1000000000ull);
+    const u64 anchor = (u64)((unsigned __int128)anchor_ns * rsx_tick_freq() / 1000000000ull);
+    AcquireSRWLockExclusive(&s.limit_lock);
+    s.frame_period = period;
+    s.frame_anchor = anchor;
+    ReleaseSRWLockExclusive(&s.limit_lock);
+}
 void rsx_core_set_vsync(int vsync) { __atomic_store_n(&s.vsync, vsync ? 1u : 0u, __ATOMIC_RELEASE); }
 u32 rsx_core_flip_status(void) { return __atomic_load_n(&s.flip_status, __ATOMIC_ACQUIRE); }
 void rsx_core_set_flip_status(u32 status) { __atomic_store_n(&s.flip_status, status, __ATOMIC_RELEASE); }

@@ -104,6 +104,26 @@ static void test_conversions()
         CHECK((out == std::vector<uint32_t>{ 0, 1, 2, 3, 4, 5 }));
     }
     {
+        const index_format f = index_format_for(PRIM_TRIANGLES, false, true, 0xFFFFu);
+        const auto out = run(PRIM_TRIANGLES, f, { 0, 1, 0xFFFF, 2, 3, 4, 5, 6, 0xFFFF, 7, 8, 9, 10 }, r);
+        CHECK((out == std::vector<uint32_t>{ 2, 3, 4, 7, 8, 9 }));
+    }
+    {
+        const index_format f = index_format_for(PRIM_TRIANGLES, true, true, 9u);
+        const auto out = run(PRIM_TRIANGLES, f, { 0, 1, 2, 3, 9, 4, 5, 6 }, r);
+        CHECK((out == std::vector<uint32_t>{ 0, 1, 2, 4, 5, 6 }));
+    }
+    {
+        const index_format f = index_format_for(PRIM_LINES, false, true, 0xFFFFu);
+        const auto out = run(PRIM_LINES, f, { 0, 0xFFFF, 1, 2, 3, 0xFFFF, 4, 5 }, r);
+        CHECK((out == std::vector<uint32_t>{ 1, 2, 4, 5 }));
+    }
+    {
+        const index_format f = index_format_for(PRIM_POINTS, false, true, 0xFFFFu);
+        const auto out = run(PRIM_POINTS, f, { 0, 0xFFFF, 1, 2 }, r);
+        CHECK((out == std::vector<uint32_t>{ 0, 1, 2 }));
+    }
+    {
         const index_format f = index_format_for(PRIM_QUADS, false, true, 0xFFFFu);
         const auto out = run(PRIM_QUADS, f, { 0, 1, 2, 3, 0xFFFF, 4, 5, 6, 7 }, r);
         CHECK((out == std::vector<uint32_t>{ 0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4 }));
@@ -130,10 +150,22 @@ static void test_conversions()
     }
 }
 
+static void test_polygon_offset()
+{
+    CHECK(polygon_offset_register(PRIM_POINTS, 0x1B02u) == 0);
+    CHECK(polygon_offset_register(PRIM_LINES, 0x1B02u) == 0);
+    CHECK(polygon_offset_register(PRIM_LINE_STRIP, 0x1B01u) == 0);
+    CHECK(polygon_offset_register(PRIM_TRIANGLES, 0x1B02u) == 0x0A68u);
+    CHECK(polygon_offset_register(PRIM_TRIANGLE_STRIP, 0x1B01u) == 0x0A64u);
+    CHECK(polygon_offset_register(PRIM_QUADS, 0x1B00u) == 0x0A60u);
+    CHECK(polygon_offset_register(PRIM_POLYGON, 0u) == 0x0A68u);
+}
+
 int main()
 {
     test_formats();
     test_conversions();
+    test_polygon_offset();
     std::printf("%d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

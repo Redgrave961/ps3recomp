@@ -40,13 +40,11 @@ static struct {
     u32 io_address;
     u32 io_size;
     u32 cmd_fragments;
-    u32 command_words;
-    u32 segment_words;
     volatile u32 handler[RSX_EVENT_COUNT];
     u16 map_pages[4096];
     gcm_tile tile[CELL_GCM_MAX_TILE_COUNT];
     SRWLOCK io_lock;
-} g = { .command_words = 0x400u, .segment_words = 0x100u, .io_lock = SRWLOCK_INIT };
+} g = { .io_lock = SRWLOCK_INIT };
 
 static u32 gcm_local_size(u32 sdk)
 {
@@ -63,11 +61,6 @@ static void gcm_event(enum rsx_event event, u32 arg)
     if (opd) ppu_guest_call(opd, arg, 0, 0, 0, 0, 0, 0, 0);
 }
 
-static u32 gcm_io(u32 ea)
-{
-    return rsx_ea_to_io(ea);
-}
-
 static void gcm_put(u32 io)
 {
     __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -75,11 +68,10 @@ static void gcm_put(u32 io)
     rsx_core_doorbell();
 }
 
-static s32 gcm_callback(u32 ctx, u32 count)
+static s32 gcm_callback(u32 ctx)
 {
-    (void)count;
     const u32 cur = vm_read32(ctx + 8u);
-    const u32 io_cur = gcm_io(cur);
+    const u32 io_cur = rsx_ea_to_io(cur);
     if (io_cur == 0xFFFFFFFFu) return (s32)CELL_GCM_ERROR_FAILURE;
     gcm_put(io_cur);
     const u32 base = g.io_address;
@@ -92,24 +84,24 @@ static s32 gcm_callback(u32 ctx, u32 count)
         begin = base + (range + 1u) * GCM_SEGMENT;
         end = base + (range + 2u) * GCM_SEGMENT - 4u;
     }
-    vm_write32(cur, 0x20000000u | gcm_io(begin));
+    vm_write32(cur, 0x20000000u | rsx_ea_to_io(begin));
     vm_write32(ctx + 0u, begin);
     vm_write32(ctx + 8u, begin);
     vm_write32(ctx + 4u, end);
-    rsx_core_wait_get_outside(gcm_io(begin), gcm_io(end));
+    rsx_core_wait_get_outside(rsx_ea_to_io(begin), rsx_ea_to_io(end));
     return CELL_OK;
 }
 
 static void gcm_callback_entry(ppu_context* ctx)
 {
-    ctx->gpr[3] = (u64)(s64)gcm_callback((u32)ctx->gpr[3], (u32)ctx->gpr[4]);
+    ctx->gpr[3] = (u64)(s64)gcm_callback((u32)ctx->gpr[3]);
 }
 
 static s32 gcm_reserve(u32 ctx, u32 words)
 {
     if (vm_read32(ctx + 8u) + words * 4u < vm_read32(ctx + 4u)) return CELL_OK;
     const u32 opd = vm_read32(ctx + 12u);
-    if (opd == GCM_CALLBACK_OPD) return gcm_callback(ctx, words);
+    if (opd == GCM_CALLBACK_OPD) return gcm_callback(ctx);
     return (s32)ppu_guest_call(opd, ctx, words, 0, 0, 0, 0, 0, 0);
 }
 
@@ -167,8 +159,8 @@ void cellGcmGetConfiguration(u32 config)
 }
 
 u32 cellGcmGetControlRegister(void) { return RSX_CONTROL_EA; }
-u32 cellGcmGetDefaultCommandWordSize(void) { return g.command_words; }
-u32 cellGcmGetDefaultSegmentWordSize(void) { return g.segment_words; }
+u32 cellGcmGetDefaultCommandWordSize(void) { return 0x400u; }
+u32 cellGcmGetDefaultSegmentWordSize(void) { return 0x100u; }
 s32 cellGcmSetDefaultFifoSize(u32 bufferSize, u32 segmentSize) { (void)bufferSize; (void)segmentSize; return CELL_OK; }
 
 s32 cellGcmSetDisplayBuffer(u8 id, u32 offset, u32 pitch, u32 width, u32 height)
@@ -205,7 +197,7 @@ static s32 gcm_prepare_flip(u32 ctx, u32 id, int reserve)
         if (r) return r;
     }
     gcm_emit(ctx, GCM_METHOD_FLIP, &id, 1);
-    if (reserve && ctx == GCM_CONTEXT_EA) gcm_put(gcm_io(vm_read32(ctx + 8u)));
+    if (reserve && ctx == GCM_CONTEXT_EA) gcm_put(rsx_ea_to_io(vm_read32(ctx + 8u)));
     return (s32)id;
 }
 
@@ -261,15 +253,6 @@ s32 cellGcmIoOffsetToAddress(u32 ioOffset, u32 address)
     return CELL_OK;
 }
 
-static s32 gcm_map(u32 ea, u32 io, u32 size)
-{
-    if (!size || (ea & 0xFFFFFu) || (io & 0xFFFFFu) || (size & 0xFFFFFu)) return (s32)CELL_GCM_ERROR_FAILURE;
-    if (!g.initialized || io + size > g.main_size) return (s32)CELL_GCM_ERROR_FAILURE;
-    if (rsx_io_map(ea, io, size) != 0) return (s32)CELL_GCM_ERROR_FAILURE;
-    g.map_pages[ea >> 20] = (u16)(size >> 20);
-    return CELL_OK;
-}
-
 s32 cellGcmMapMainMemory(u32 ea, u32 size, u32 offset)
 {
     if (!size || (ea & 0xFFFFFu) || (size & 0xFFFFFu)) return (s32)CELL_GCM_ERROR_FAILURE;
@@ -280,8 +263,13 @@ s32 cellGcmMapMainMemory(u32 ea, u32 size, u32 offset)
         run = rsx_io_to_ea(io << 20) ? 0 : run + 1u;
         if (run == pages) {
             const u32 first = (io + 1u - pages) << 20;
-            r = gcm_map(ea, first, size);
-            if (r == CELL_OK) vm_write32(offset, first);
+            if (!g.initialized || rsx_io_map(ea, first, size) != 0) {
+                r = (s32)CELL_GCM_ERROR_FAILURE;
+            } else {
+                g.map_pages[ea >> 20] = (u16)pages;
+                vm_write32(offset, first);
+                r = CELL_OK;
+            }
             break;
         }
     }
@@ -322,7 +310,7 @@ static void gcm_tile_publish(u32 index)
     else rsx_tiling_set(index, 0, 0, 0, 0, 0);
 }
 
-static s32 gcm_set_tile(u8 index, u8 location, u32 offset, u32 size, u32 pitch, u8 comp, u16 base, u8 bank, int bind)
+s32 cellGcmSetTileInfo(u8 index, u8 location, u32 offset, u32 size, u32 pitch, u8 comp, u16 base, u8 bank)
 {
     if (index >= CELL_GCM_MAX_TILE_COUNT || base >= 2048u || bank >= 4u) return (s32)CELL_GCM_ERROR_INVALID_VALUE;
     if ((offset & 0xFFFFu) || (size & 0xFFFFu) || (pitch & 0xFFu)) return (s32)CELL_GCM_ERROR_INVALID_ALIGNMENT;
@@ -335,14 +323,8 @@ static s32 gcm_set_tile(u8 index, u8 location, u32 offset, u32 size, u32 pitch, 
     t->comp = comp;
     t->base = base;
     t->bank = bank;
-    if (bind) t->bound = pitch > 0;
     gcm_tile_publish(index);
     return CELL_OK;
-}
-
-s32 cellGcmSetTileInfo(u8 index, u8 location, u32 offset, u32 size, u32 pitch, u8 comp, u16 base, u8 bank)
-{
-    return gcm_set_tile(index, location, offset, size, pitch, comp, base, bank, 0);
 }
 
 s32 cellGcmBindTile(u8 index)
@@ -374,25 +356,19 @@ u32 cellGcmGetTiledPitchSize(u32 size)
     return 0;
 }
 
-static void gcm_zcull(u8 index, u32 offset, u32 width, u32 height, u32 cull_start, u32 z_format,
-                      u32 aa_format, u32 zcull_dir)
-{
-    const u32 zcull_format = gcm_stack_arg(8), s_func = gcm_stack_arg(9);
-    const u32 s_ref = gcm_stack_arg(10), s_mask = gcm_stack_arg(11);
-    const u32 ea = GCM_ZCULL_EA + index * 24u;
-    vm_write32(ea + 0u, 1u | (z_format << 4) | (aa_format << 8));
-    vm_write32(ea + 4u, ((width >> 6) << 22) | ((height >> 6) << 6));
-    vm_write32(ea + 8u, cull_start & ~0xFFFu);
-    vm_write32(ea + 12u, offset);
-    vm_write32(ea + 16u, (zcull_dir << 1) | (zcull_format << 2) | ((s_func & 0xFu) << 12) | (s_ref << 16) | (s_mask << 24));
-    vm_write32(ea + 20u, 0x2000u | (0x20u << 16));
-}
-
 s32 cellGcmBindZcull(u8 index, u32 offset, u32 width, u32 height, u32 cullStart, u32 zFormat,
                      u32 aaFormat, u32 zCullDir)
 {
     if (index >= CELL_GCM_MAX_ZCULL_COUNT) return (s32)CELL_GCM_ERROR_INVALID_VALUE;
-    gcm_zcull(index, offset, width, height, cullStart, zFormat, aaFormat, zCullDir);
+    const u32 zcull_format = gcm_stack_arg(8), s_func = gcm_stack_arg(9);
+    const u32 s_ref = gcm_stack_arg(10), s_mask = gcm_stack_arg(11);
+    const u32 ea = GCM_ZCULL_EA + index * 24u;
+    vm_write32(ea + 0u, 1u | (zFormat << 4) | (aaFormat << 8));
+    vm_write32(ea + 4u, ((width >> 6) << 22) | ((height >> 6) << 6));
+    vm_write32(ea + 8u, cullStart & ~0xFFFu);
+    vm_write32(ea + 12u, offset);
+    vm_write32(ea + 16u, (zCullDir << 1) | (zcull_format << 2) | ((s_func & 0xFu) << 12) | (s_ref << 16) | (s_mask << 24));
+    vm_write32(ea + 20u, 0x2000u | (0x20u << 16));
     return CELL_OK;
 }
 

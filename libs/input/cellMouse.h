@@ -16,8 +16,6 @@ extern "C" {
 #define CELL_MOUSE_MAX_MICE             2
 #define CELL_MOUSE_MAX_DATA_LIST_NUM    8
 
-#define CELL_MOUSE_STATUS_CONNECTED     1
-
 typedef struct CellMouseData {
     u8  update;
     u8  buttons;

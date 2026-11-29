@@ -103,7 +103,6 @@ if __name__ == '__main__':
     path = sys.argv[1]
     outp = sys.argv[2] if len(sys.argv) > 2 else None
     cmds, mem_map, mem_data = parse(path)
-    import io
     out = open(outp, 'w') if outp else sys.stdout
     out.write(f"replay_commands: {len(cmds)}  memory_blocks: {len(mem_map)}\n")
     decode(cmds, out)

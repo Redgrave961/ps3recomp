@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from nid_database import NIDDatabase, get_default_db
+from nid_database import NIDDatabase
 
 
 HEADER_TEMPLATE = """\

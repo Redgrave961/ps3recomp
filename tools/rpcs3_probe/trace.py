@@ -16,7 +16,7 @@ def is_link_branch(insn):
     return False
 
 def walk(r, regs, maxf=40):
-    pc = pcof(regs); sp = regs.get("r1", 0) & 0xFFFFFFFF; lr = regs.get("lr", 0) & 0xFFFFFFFF
+    pc = pcof(regs); sp = regs.get("r1", 0) & 0xFFFFFFFF
     frames = [(pc, "pc")]
     seen = set(); cur = sp
     for _ in range(maxf):
@@ -83,7 +83,7 @@ def main():
         try:
             r._send_packet("D"); r._recv_packet()
         except Exception: pass
-    except Exception as e:
+    except Exception:
         import traceback; traceback.print_exc()
     finally:
         try: r.close()

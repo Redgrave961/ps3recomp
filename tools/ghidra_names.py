@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 import re
-import sys
 from collections import defaultdict
 
 GENERIC_RE = re.compile(r'^(FUN_|LAB_|SUB_|DAT_|thunk_FUN_|caseD_|switchD_|s_|u_)', re.I)

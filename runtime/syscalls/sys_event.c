@@ -387,7 +387,7 @@ int64_t sys_event_flag_create(ppu_context* ctx)
 
     if (!id_out_addr || !attr_addr) return (int64_t)(int32_t)CELL_EFAULT;
     const uint8_t* a = (const uint8_t*)vm_to_host(attr_addr);
-    const uint32_t protocol = read_be32(a), type = read_be32(a + 4);
+    const uint32_t protocol = read_be32(a), type = read_be32(a + 0x14);
     if (protocol != 1 && protocol != 2) return (int64_t)(int32_t)CELL_EINVAL;
     if (type != SYS_SYNC_WAITER_SINGLE && type != SYS_SYNC_WAITER_MULTIPLE)
         return (int64_t)(int32_t)CELL_EINVAL;
@@ -406,7 +406,7 @@ int64_t sys_event_flag_create(ppu_context* ctx)
     f->protocol = protocol;
     f->type     = type;
     f->pattern  = init_pattern;
-    memcpy(f->name, a + 8, 8);
+    memcpy(f->name, a + 0x18, 8);
     __atomic_store_n(&f->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_evt_table_lock);
 

@@ -1,7 +1,5 @@
 #include "cellAvconfExt.h"
 #include "../../runtime/ppu/ppu_memory.h"
-#include <stdlib.h>
-
 #include <stdio.h>
 #include <string.h>
 
@@ -35,9 +33,6 @@ s32 cellAudioOutGetSoundAvailability(u32 audioOut, u32 type, u32 fs, u32 option)
 s32 cellAudioOutGetDeviceInfo(u32 audioOut, u32 deviceIndex,
                                CellAudioOutDeviceInfo* info)
 {
-    (void)audioOut;
-    (void)deviceIndex;
-
     printf("[cellAvconfExt] AudioOutGetDeviceInfo(out=%u, dev=%u)\n",
            audioOut, deviceIndex);
 
@@ -47,7 +42,6 @@ s32 cellAudioOutGetDeviceInfo(u32 audioOut, u32 deviceIndex,
 
     memset(info, 0, sizeof(CellAudioOutDeviceInfo));
 
-    info->portType = 0;
     info->state = 2;
     info->availableModeCount = 3;
     info->availableModes[0].type    = CELL_AUDIO_OUT_CODING_TYPE_LPCM;

@@ -1,12 +1,10 @@
 #include "trophy_files.h"
+#include "../filesystem/ps3_aes.h"
 #include "../filesystem/ps3_vfs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static uint32_t rd32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
-static uint64_t rd64(const uint8_t* p) { return (uint64_t)rd32(p) << 32 | rd32(p + 4); }
 
 #define TRP_MAGIC 0xDCA24D00u
 
@@ -16,9 +14,9 @@ int trp_open(const char* path, trp_index* out)
     ps3_vfile* f = ps3_vfile_open(path, "rb");
     if (!f) return 0;
     uint8_t h[0x40];
-    int ok = ps3_vfile_read(h, sizeof h, f) == sizeof h && rd32(h) == TRP_MAGIC;
-    const uint64_t fsize = ok ? rd64(h + 8) : 0;
-    const uint32_t count = ok ? rd32(h + 16) : 0, esz = ok ? rd32(h + 20) : 0;
+    int ok = ps3_vfile_read(h, sizeof h, f) == sizeof h && ps3_be32(h) == TRP_MAGIC;
+    const uint64_t fsize = ok ? ps3_be64(h + 8) : 0;
+    const uint32_t count = ok ? ps3_be32(h + 16) : 0, esz = ok ? ps3_be32(h + 20) : 0;
     if (ok && (esz < 48 || count > TROPHY_TRP_MAX_FILES)) ok = 0;
     for (uint32_t i = 0; ok && i < count; i++) {
         uint8_t e[48];
@@ -26,8 +24,8 @@ int trp_open(const char* path, trp_index* out)
         trp_entry* d = &out->e[out->n];
         memcpy(d->name, e, 32);
         d->name[32] = 0;
-        d->offset = rd64(e + 32);
-        d->size = rd64(e + 40);
+        d->offset = ps3_be64(e + 32);
+        d->size = ps3_be64(e + 40);
         if (!d->name[0] || d->offset + d->size > fsize || d->size > (64u << 20)) continue;
         out->n++;
     }
@@ -146,17 +144,15 @@ static trophy_def* set_get(trophy_set* s, int id)
     return d;
 }
 
-int trophy_sfm_parse(const char* xml, trophy_set* into)
+static void trophy_sfm_parse(const char* xml, trophy_set* into)
 {
-    if (!xml) return into->n;
+    if (!xml) return;
     const char* end = xml + strlen(xml);
     char buf[256];
     const char* conf = strstr(xml, "<trophyconf");
-    if (!conf) return into->n;
+    if (!conf) return;
     const char* first = strstr(conf, "<trophy ");
     const char* head_end = first ? first : end;
-    if (xml_elem(conf, head_end, "npcommid", buf, sizeof buf) && buf[0])
-        snprintf(into->comm_id, sizeof into->comm_id, "%s", buf);
     if (xml_elem(conf, head_end, "title-name", buf, sizeof buf) && buf[0])
         snprintf(into->title, sizeof into->title, "%s", buf);
     {
@@ -179,20 +175,18 @@ int trophy_sfm_parse(const char* xml, trophy_set* into)
         xml_elem(gt, close, "name", d->name, sizeof d->name);
         xml_elem(gt, close, "detail", d->detail, sizeof d->detail);
     }
-    return into->n;
 }
 
-int trophy_set_load(trophy_set* s, const trp_index* t, const char* lang_file)
+void trophy_set_load(trophy_set* s, const trp_index* t, const char* lang_file)
 {
     memset(s, 0, sizeof *s);
     char* conf = trp_read_entry_data(t, "TROPCONF.SFM", NULL);
     trophy_sfm_parse(conf, s);
     free(conf);
-    char* text = lang_file ? trp_read_entry_data(t, lang_file, NULL) : NULL;
+    char* text = trp_read_entry_data(t, lang_file, NULL);
     if (!text) text = trp_read_entry_data(t, "TROP.SFM", NULL);
     trophy_sfm_parse(text, s);
     free(text);
-    return s->n;
 }
 
 const trophy_def* trophy_set_find(const trophy_set* s, int id)
@@ -200,9 +194,4 @@ const trophy_def* trophy_set_find(const trophy_set* s, int id)
     for (int i = 0; i < s->n; i++)
         if (s->t[i].id == id) return &s->t[i];
     return NULL;
-}
-
-void trophy_lang_file(int ps3_lang, char* out, size_t n)
-{
-    snprintf(out, n, "TROP_%02d.SFM", ps3_lang);
 }

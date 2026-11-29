@@ -2,11 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include "ps3emu/endian.h"
 #include "../../runtime/ppu/ppu_memory.h"
-#define BE32(v) ( (((uint32_t)(v) & 0x000000FFu) << 24) | (((uint32_t)(v) & 0x0000FF00u) << 8) | \
-                  (((uint32_t)(v) & 0x00FF0000u) >> 8) | (((uint32_t)(v) & 0xFF000000u) >> 24) )
-
-#define EMU_USER_ID     CELL_USERINFO_DEFAULT_USER_ID
 
 s32 cellUserInfoGetList(u32* listNum, CellUserInfoUserList* list, u32* currentUser)
 {
@@ -16,15 +13,15 @@ s32 cellUserInfoGetList(u32* listNum, CellUserInfoUserList* list, u32* currentUs
     u32* currentUser_h = GUEST_PTR(currentUser, u32*);
 
     if (listNum_h)
-        *listNum_h = BE32(1);
+        *listNum_h = ps3_bswap32(1);
 
     if (list_h) {
         memset(list_h, 0, sizeof(CellUserInfoUserList));
-        list_h->userId[0] = BE32(EMU_USER_ID);
+        list_h->userId[0] = ps3_bswap32(CELL_USERINFO_DEFAULT_USER_ID);
     }
 
     if (currentUser_h)
-        *currentUser_h = BE32(EMU_USER_ID);
+        *currentUser_h = ps3_bswap32(CELL_USERINFO_DEFAULT_USER_ID);
 
     return CELL_OK;
 }

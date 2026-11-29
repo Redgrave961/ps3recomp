@@ -14,11 +14,5 @@ identities, or enable any title-specific lift. NULL contexts retain wildcard
 lookup compatibility. Region end is exclusive, using subtraction after checking
 the lower bound to avoid addition overflow.
 
-The production thread-start fixture adds overlapping-image resolution and real
-interpreter/dispatcher execution. It covers an authoritative region hole, an
-exclusive end, task/overlay holes, continuation DMA, conflicting DMA invalidation,
-and clearing residency. The unchanged parent fails eleven of these checks.
-Build and run `runtime/spu/tests/test_spu_lifted_start.c` using the full command
-in its header; the candidate has 112 checks. Both optimized and undefined-behavior
-sanitized builds pass. This is a resolver correctness regression; runtime benefit
-requires separately validated module registration and routing evidence.
+This is a resolver correctness regression; runtime benefit requires separately
+validated module registration and routing evidence.

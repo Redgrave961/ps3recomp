@@ -80,6 +80,7 @@ struct surface {
     image alt;
     scale2d alt_scale;
     u64 alt_flip = 0;
+    u64 aux_used = 0;
     u32 bytes() const { return pitch * height * aa_v; }
 };
 
@@ -93,7 +94,6 @@ struct framebuffer {
     surface* color[4] = {};
     surface* depth = nullptr;
     bool depth_write = false;
-    bool z_write = false;
     bool color_write[4] = {};
     VkFormat color_format[4] = {};
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
@@ -133,10 +133,14 @@ public:
     int upscaler_caps() const { return m_upscaler.caps(); }
     const char* upscaler_fsr_version() const { return m_upscaler.fsr_version(); }
     void upscale_render_size(u32 dw, u32 dh, int mode, u32& rw, u32& rh) const { m_upscaler.render_size(dw, dh, mode, rw, rh); }
+    bool upscaler_ready(int mode, u32 dw, u32 dh) { return m_upscaler.ready(mode, dw, dh); }
     void upscale_jitter(int mode, u32 rw, u32 dw, u32 frame_index, float& jx, float& jy) const { m_upscaler.jitter(mode, rw, dw, frame_index, jx, jy); }
-    void capture_velocity() { if (!m_upscaled_this_frame && m_fb.color[0]) m_scene_velocity = m_fb.color[0]; }
+    void capture_velocity(bool keep_copy);
     bool run_upscale(const rsx_vk_upscale_frame& frame);
-    bool last_frame_upscaled() const { return m_last_frame_upscaled; }
+    void release_upscaler(int mode);
+    bool last_frame_dispatched() const { return m_last_frame_dispatched; }
+    bool last_frame_skipped() const { return m_last_frame_upscaled && !m_last_frame_dispatched; }
+    bool next_frame_upscaled() const { return upscale_mode != RSX_VK_UPSCALE_OFF && m_last_frame_upscaled; }
 
     bool tracing() const { return m_trace != nullptr; }
     void trace_begin(VkCommandBuffer c);
@@ -169,13 +173,14 @@ private:
     void destroy_image(image& img);
     void discard(image& img);
     void retire(surface* s);
-    void load_surface(surface& s);
+    bool load_surface(surface& s);
+    void load_attachments();
     void scale_blit(VkCommandBuffer c, image& src, image& dst, VkFilter filter);
     bool scale_depth(VkCommandBuffer c, image& src, image& dst);
     bool fit_scratch(image& img, VkFormat format, u32 width, u32 height);
     void release_depth_copy();
     bool memory_tight();
-    void download_surface(surface& s);
+    void download_surfaces();
     void download(u32 ea, u32 size);
     void await_writes(u32 ea, u32 size);
     void queued();
@@ -224,10 +229,13 @@ private:
     upscaler m_upscaler;
     bool m_upscaled_this_frame = false;
     bool m_last_frame_upscaled = false;
+    bool m_dispatched_this_frame = false;
+    bool m_last_frame_dispatched = false;
     bool m_upscale_resync = false;
     enum upscale_result { UP_OK, UP_SKIPPED, UP_BACKOFF, UP_NO_SCENE, UP_VELOCITY, UP_INVALID, UP_DEPTH_SIZE, UP_DISPATCH, UP_COUNT };
     u32 m_up_count[UP_COUNT]{};
     u32 m_up_frames = 0;
+    u32 m_up_hdr = 0;
     u32 m_up_backoff = 0;
     u32 m_up_in[2]{};
     u32 m_up_out[2]{};
@@ -236,9 +244,15 @@ private:
     surface* m_scene_color = nullptr;
     surface* m_scene_depth = nullptr;
     surface* m_scene_velocity = nullptr;
+    surface* m_hdr_scene = nullptr;
+    image m_velocity_copy;
+    bool m_velocity_copied = false;
+    int m_last_upscale_hdr = -1;
     image m_upscale_src;
     image m_upscale_out;
     image m_box;
+    u64 m_box_flip = 0;
+    std::vector<std::pair<surface*, VkDeviceSize>> m_downloads;
     image* depth_as_color(surface& s);
 
     enum class stage_result { ok, empty, failed };
@@ -468,14 +482,22 @@ private:
     rsx::texture_regs unit_regs(u32 u) const;
     bool resolve_texture(u32 unit, bool vertex, VkDescriptorImageInfo& out, rsx_spv_texture_state& state, u8* patch_tag = nullptr);
     VkImageView view_for(image& img, VkImageViewType type, VkFormat format, VkImageAspectFlags aspect, const VkComponentMapping& swizzle);
-    VkSampler sampler_for(const VkSamplerCreateInfo& info, const VkSamplerCustomBorderColorCreateInfoEXT* border, bool allow_lod_bias = true);
+    VkSampler sampler_for(const VkSamplerCreateInfo& info, const VkSamplerCustomBorderColorCreateInfoEXT* border,
+                          const VkSamplerBorderColorComponentMappingCreateInfoEXT* mapping, bool allow_lod_bias);
     bool memory_changed(u32 ea, u32 size, u32 stamp);
     bool memory_changed_watched(u32 ea, u32 size, u32 stamp, u32& checked_stamp);
     void watch(u32 ea, u32 size);
     void prescan(u64 batch);
     void mark_written(u32 ea, u32 size);
+    VkFormatFeatureFlags format_features(VkFormat format);
     bool supports_linear_blit(VkFormat format);
-    flat_map<VkFormat, bool> m_linear_blit_ok;
+    bool blittable(VkFormat src, VkFormat dst, bool linear);
+    bool image_supported(const VkImageCreateInfo& ii);
+    struct image_query {
+        u32 format, type, tiling, usage, flags;
+    };
+    flat_map<VkFormat, VkFormatFeatureFlags> m_format_features;
+    flat_map<image_query, VkImageFormatProperties> m_image_caps;
 
     unit_binding m_units[rsx::TEXTURES + rsx::VERTEX_TEXTURES];
     unit_resolved m_resolved[rsx::TEXTURES + rsx::VERTEX_TEXTURES];

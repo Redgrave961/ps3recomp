@@ -90,10 +90,7 @@ PS3_AES_TARGET static inline void ps3_aes_cbc_dec(const ps3_aes_key* k, const ui
 
 PS3_AES_TARGET static inline void ps3_aes_ctr(const ps3_aes_key* k, const uint8_t iv[16], uint64_t block, const uint8_t* in, uint8_t* out, size_t n)
 {
-    uint64_t hi = (uint64_t)iv[0] << 56 | (uint64_t)iv[1] << 48 | (uint64_t)iv[2] << 40 | (uint64_t)iv[3] << 32 |
-                  (uint64_t)iv[4] << 24 | (uint64_t)iv[5] << 16 | (uint64_t)iv[6] << 8 | iv[7];
-    uint64_t lo = (uint64_t)iv[8] << 56 | (uint64_t)iv[9] << 48 | (uint64_t)iv[10] << 40 | (uint64_t)iv[11] << 32 |
-                  (uint64_t)iv[12] << 24 | (uint64_t)iv[13] << 16 | (uint64_t)iv[14] << 8 | iv[15];
+    uint64_t hi = ps3_be64(iv), lo = ps3_be64(iv + 8);
     const uint64_t old = lo;
     lo += block;
     hi += lo < old;

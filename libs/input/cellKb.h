@@ -13,7 +13,6 @@ extern "C" {
 #define CELL_KB_ERROR_UNINITIALIZED         (CELL_ERROR_BASE_KB | 0x04)
 
 #define CELL_KB_MAX_KEYBOARDS       2
-#define CELL_KB_MAX_KEYCODES        62
 
 #define CELL_KB_RMODE_INPUTCHAR     0
 #define CELL_KB_RMODE_PACKET        1

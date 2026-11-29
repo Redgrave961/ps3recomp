@@ -7,7 +7,6 @@ static int s_ssl_initialized = 0;
 s32 cellSslInit(void* pool, u32 poolSize)
 {
     (void)pool;
-    (void)poolSize;
     printf("[cellSsl] Init(poolSize=%u)\n", poolSize);
 
     if (s_ssl_initialized)

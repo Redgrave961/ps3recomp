@@ -83,16 +83,12 @@ static int64_t sys_tty_read(ppu_context* ctx)
 #ifdef _WIN32
 #  include <windows.h>
 typedef HANDLE spu_thread_handle_t;
-typedef HANDLE spu_thread_event_t;
+typedef LPTHREAD_START_ROUTINE spu_thread_proc_t;
 #else
 #  include <pthread.h>
 #  include <errno.h>
 typedef pthread_t spu_thread_handle_t;
-typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t  cv;
-    int             done;
-} spu_thread_event_t;
+typedef void* (*spu_thread_proc_t)(void*);
 #endif
 
 typedef struct {
@@ -109,11 +105,12 @@ typedef struct {
     struct spu_context* sctx;
     uint64_t spu_cfg;
     spu_thread_handle_t host_thread;
-    spu_thread_event_t  finish_event;
+    int                 host_live;
     int                 running;
     spu_ppu_fallback_fn fb_handler;
     void*               fb_user;
     void*               live_ctx;
+    ps3_lock            ctx_lock;
     volatile uint32_t   state_seq;
     uint32_t            pending_inmbox;
     uint8_t*            local_store;
@@ -329,20 +326,62 @@ static size_t spu_host_stack_bytes(void)
     return (size_t)16 * 1024 * 1024;
 }
 
-#ifndef _WIN32
-static void spu_spawn_host_thread(spu_thread_handle_t* out,
-                                  void* (*fn)(void*), void* arg)
+static void spu_thread_spawn(spu_thread_t* t, spu_thread_proc_t fn)
 {
+    t->running = 1;
+#ifdef _WIN32
+    t->host_thread = CreateThread(NULL, spu_host_stack_bytes(), fn, t,
+                                  STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    t->host_live = t->host_thread != NULL;
+#else
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     int rc = EINVAL;
     if (pthread_attr_setstacksize(&attr, spu_host_stack_bytes()) == 0)
-        rc = pthread_create(out, &attr, fn, arg);
+        rc = pthread_create(&t->host_thread, &attr, fn, t);
     pthread_attr_destroy(&attr);
     if (rc != 0)
-        pthread_create(out, NULL, fn, arg);
-}
+        rc = pthread_create(&t->host_thread, NULL, fn, t);
+    t->host_live = rc == 0;
 #endif
+    if (!t->host_live) t->running = 0;
+}
+
+static void spu_thread_reap(spu_thread_t* t)
+{
+    if (!t->host_live) return;
+#ifdef _WIN32
+    WaitForSingleObject(t->host_thread, INFINITE);
+    CloseHandle(t->host_thread);
+    t->host_thread = NULL;
+#else
+    pthread_join(t->host_thread, NULL);
+#endif
+    t->host_live = 0;
+}
+
+static void spu_thread_finished(spu_thread_t* t)
+{
+    __atomic_store_n(&t->running, 0, __ATOMIC_RELEASE);
+    spu_thread_signal(t);
+}
+
+static void spu_group_stop_members(const spu_group_t* g)
+{
+    extern void spu_ch_wake(spu_context* c);
+    for (uint32_t i = 0; i < g->num_threads && i < 8; i++) {
+        const uint32_t idx = g->thread_indices[i];
+        if (idx >= MAX_SPU_THREADS || !s_spu_threads[idx].in_use) continue;
+        spu_thread_t* t = &s_spu_threads[idx];
+        ps3_lock_acquire(&t->ctx_lock);
+        spu_context* c = t->live_ctx ? (spu_context*)t->live_ctx : t->sctx;
+        if (c && __atomic_load_n(&t->running, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&c->stop_request, 1, __ATOMIC_RELEASE);
+            spu_ch_wake(c);
+        }
+        ps3_lock_release(&t->ctx_lock);
+    }
+}
 
 #ifdef _WIN32
 static DWORD WINAPI spu_exec_thread_proc(LPVOID arg)
@@ -364,22 +403,11 @@ static void* spu_exec_thread_proc(void* arg)
         if (g) {
             g->exit_status = r.group_status;
             g->cause = SPU_GROUP_CAUSE_GROUP_EXIT;
+            spu_group_stop_members(g);
         }
     }
-#ifdef _WIN32
-    t->running = 0;
-    spu_thread_signal(t);
-    SetEvent(t->finish_event);
+    spu_thread_finished(t);
     return 0;
-#else
-    pthread_mutex_lock(&t->finish_event.mu);
-    t->running = 0;
-    t->finish_event.done = 1;
-    pthread_cond_broadcast(&t->finish_event.cv);
-    pthread_mutex_unlock(&t->finish_event.mu);
-    spu_thread_signal(t);
-    return NULL;
-#endif
 }
 
 #ifdef _WIN32
@@ -399,20 +427,8 @@ static void* spu_fallback_thread_proc(void* arg)
         rc = t->fb_handler(t->tid, t->args_ea, t->args_size, t->fb_user);
     }
     t->exit_status = rc;
-#ifdef _WIN32
-    t->running = 0;
-    spu_thread_signal(t);
-    SetEvent(t->finish_event);
+    spu_thread_finished(t);
     return 0;
-#else
-    pthread_mutex_lock(&t->finish_event.mu);
-    t->running = 0;
-    t->finish_event.done = 1;
-    pthread_cond_broadcast(&t->finish_event.cv);
-    pthread_mutex_unlock(&t->finish_event.mu);
-    spu_thread_signal(t);
-    return NULL;
-#endif
 }
 
 extern int32_t spu_registry_fallback(uint32_t, uint32_t, uint32_t, void*);
@@ -465,6 +481,7 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
         if (idx >= MAX_SPU_THREADS) continue;
         spu_thread_t* t = &s_spu_threads[idx];
         if (!t->in_use) continue;
+        if (!__atomic_load_n(&t->running, __ATOMIC_ACQUIRE)) spu_thread_reap(t);
 
         if (spu_lifted_thread_available(t->entry_point)) {
             if (!t->sctx) t->sctx = (spu_context*)calloc(1, sizeof(spu_context));
@@ -477,21 +494,7 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
                 d.image_id = spu_thread_image_id(t);
                 for (int a = 0; a < 4; a++) d.args[a] = t->args[a];
                 spu_lifted_thread_setup(t->sctx, &d);
-                t->running = 1;
-#ifdef _WIN32
-                if (!t->finish_event)
-                    t->finish_event = CreateEventA(NULL, TRUE, FALSE, NULL);
-                else
-                    ResetEvent(t->finish_event);
-                t->host_thread = CreateThread(NULL, spu_host_stack_bytes(),
-                                              spu_exec_thread_proc, t,
-                                              STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-#else
-                pthread_mutex_init(&t->finish_event.mu, NULL);
-                pthread_cond_init(&t->finish_event.cv, NULL);
-                t->finish_event.done = 0;
-                spu_spawn_host_thread(&t->host_thread, spu_exec_thread_proc, t);
-#endif
+                spu_thread_spawn(t, spu_exec_thread_proc);
                 fprintf(stderr, "[SPU] group_start id=0x%X tid=0x%X entry=0x%08X "
                         "args=0x%08X -> LIFTED SPU execution (image %d, "
                         "r3=0x%08X%08X r4=0x%08X%08X r5=0x%08X%08X r6=0x%08X%08X)\n",
@@ -545,21 +548,7 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
         }
         t->fb_handler = fb;
         t->fb_user    = user;
-        t->running    = 1;
-#ifdef _WIN32
-        if (!t->finish_event)
-            t->finish_event = CreateEventA(NULL, TRUE, FALSE, NULL);
-        else
-            ResetEvent(t->finish_event);
-        t->host_thread = CreateThread(NULL, spu_host_stack_bytes(),
-                                      spu_fallback_thread_proc, t,
-                                      STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-#else
-        pthread_mutex_init(&t->finish_event.mu, NULL);
-        pthread_cond_init(&t->finish_event.cv, NULL);
-        t->finish_event.done = 0;
-        spu_spawn_host_thread(&t->host_thread, spu_fallback_thread_proc, t);
-#endif
+        spu_thread_spawn(t, spu_fallback_thread_proc);
         if (fb == spu_registry_fallback) {
             for (;;) {
                 const uint32_t seq = __atomic_load_n(&t->state_seq, __ATOMIC_ACQUIRE);
@@ -611,33 +600,17 @@ static int64_t sys_spu_thread_group_join_handler(ppu_context* ctx)
         g->state = SPU_GROUP_STATE_STOPPED;
     }
 
-    if (g->state == SPU_GROUP_STATE_RUNNING) {
-        int32_t worst = 0;
-        for (int i = 0; i < 8 && i < (int)g->num_threads; i++) {
-            uint32_t idx = g->thread_indices[i];
-            if (idx >= MAX_SPU_THREADS) continue;
-            spu_thread_t* t = &s_spu_threads[idx];
-            if (!t->in_use) continue;
-            if (t->running) {
-#ifdef _WIN32
-                if (t->finish_event)
-                    WaitForSingleObject(t->finish_event, INFINITE);
-                if (t->host_thread) {
-                    CloseHandle(t->host_thread);
-                    t->host_thread = NULL;
-                }
-#else
-                pthread_mutex_lock(&t->finish_event.mu);
-                while (!t->finish_event.done)
-                    pthread_cond_wait(&t->finish_event.cv, &t->finish_event.mu);
-                pthread_mutex_unlock(&t->finish_event.mu);
-                pthread_join(t->host_thread, NULL);
-                pthread_mutex_destroy(&t->finish_event.mu);
-                pthread_cond_destroy(&t->finish_event.cv);
-#endif
-            }
-            if (t->exit_status < worst) worst = t->exit_status;
-        }
+    const int wait = g->state == SPU_GROUP_STATE_RUNNING;
+    int32_t worst = 0;
+    for (int i = 0; i < 8 && i < (int)g->num_threads; i++) {
+        uint32_t idx = g->thread_indices[i];
+        if (idx >= MAX_SPU_THREADS) continue;
+        spu_thread_t* t = &s_spu_threads[idx];
+        if (!t->in_use) continue;
+        if (wait || !__atomic_load_n(&t->running, __ATOMIC_ACQUIRE)) spu_thread_reap(t);
+        if (t->exit_status < worst) worst = t->exit_status;
+    }
+    if (wait) {
         if (g->cause != SPU_GROUP_CAUSE_GROUP_EXIT &&
             g->cause != SPU_GROUP_CAUSE_TERMINATED) {
             g->cause       = SPU_GROUP_CAUSE_ALL_THREADS_EXIT;
@@ -697,14 +670,15 @@ static int64_t sys_spu_thread_group_destroy_handler(ppu_context* ctx)
             uint32_t idx = g->thread_indices[i];
             if (idx < MAX_SPU_THREADS) {
                 spu_thread_t* t = &s_spu_threads[idx];
+                if (!__atomic_load_n(&t->running, __ATOMIC_ACQUIRE)) spu_thread_reap(t);
                 if (t->local_store) {
                     free(t->local_store);
                     t->local_store = NULL;
                 }
-                if (t->sctx) {
-                    free(t->sctx);
-                    t->sctx = NULL;
-                }
+                ps3_lock_acquire(&t->ctx_lock);
+                free(t->sctx);
+                t->sctx = NULL;
+                ps3_lock_release(&t->ctx_lock);
                 t->in_use = 0;
             }
         }
@@ -728,6 +702,7 @@ static int64_t sys_spu_thread_group_terminate_handler(ppu_context* ctx)
         g->state = SPU_GROUP_STATE_STOPPED;
         g->cause = SPU_GROUP_CAUSE_TERMINATED;
         g->exit_status = status;
+        spu_group_stop_members(g);
     }
     fprintf(stderr, "[SPU] group_terminate id=0x%X status=%d\n", id, status);
     fflush(stderr);
@@ -793,16 +768,19 @@ static int64_t sys_spu_thread_write_spu_mb_handler(ppu_context* ctx)
         return CELL_OK;
     }
 
-    if (t->live_ctx || t->sctx) {
-        extern void spu_ch_wake(spu_context* c);
-        spu_context* c = t->live_ctx ? (spu_context*)t->live_ctx : t->sctx;
-
-        { static int _n = 0;
-          if (PS3_LOG_FIRST(_n, 32))
-              fprintf(stderr, "[SPU] write_spu_mb tid=0x%X val=0x%08X -> live worker\n",
-                      tid, val); }
+    extern void spu_ch_wake(spu_context* c);
+    ps3_lock_acquire(&t->ctx_lock);
+    spu_context* c = t->live_ctx ? (spu_context*)t->live_ctx : t->sctx;
+    if (c) {
         spu_channel_write(&c->ch_in_mbox, val);
         spu_ch_wake(c);
+    }
+    ps3_lock_release(&t->ctx_lock);
+    if (c) {
+        static int _n = 0;
+        if (PS3_LOG_FIRST(_n, 32))
+            fprintf(stderr, "[SPU] write_spu_mb tid=0x%X val=0x%08X -> live worker\n",
+                    tid, val);
         ctx->gpr[3] = 0;
         return 0;
     }
@@ -1110,7 +1088,9 @@ void spu_thread_publish_ctx(uint32_t tid, void* c)
 {
     spu_thread_t* t = spu_find_thread(tid);
     if (t) {
-        t->live_ctx = c;
+        ps3_lock_acquire(&t->ctx_lock);
+        __atomic_store_n(&t->live_ctx, c, __ATOMIC_RELEASE);
+        ps3_lock_release(&t->ctx_lock);
         spu_thread_signal(t);
     }
 }
@@ -1334,12 +1314,8 @@ static int64_t sys_spu_thread_write_snr_handler(ppu_context* ctx)
         return (int64_t)ctx->gpr[3];
     }
     if (t->sctx) {
-        spu_channel* ch = &t->sctx->ch_sig_notify[num];
         int or_mode = (t->spu_cfg >> num) & 1;
-        if (or_mode && ch->count)
-            ch->value |= val;
-        else
-            spu_channel_write(ch, val);
+        spu_channel_signal(&t->sctx->ch_sig_notify[num], val, or_mode);
         extern void spu_ch_wake(spu_context*);
         spu_ch_wake(t->sctx);
         { static int n = 0; if (n < 12) { n++;

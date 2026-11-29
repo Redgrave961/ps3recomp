@@ -7,8 +7,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
-#include <errno.h>
-#include <time.h>
 
 #ifdef st_atime
 #  undef st_atime
@@ -20,20 +18,20 @@
 #  undef st_ctime
 #endif
 
-#include "../../runtime/platform/ps3_utf8_fs.h"
+#include "host_fs.h"
 #ifndef _WIN32
 #  include <dirent.h>
 #  include <pthread.h>
 #  include <sys/types.h>
+#  include <unistd.h>
 #endif
-#define HOST_MKDIR(p) ps3_utf8_mkdir(p)
-#define HOST_STAT     ps3_utf8_stat64
-#define HOST_STAT_T   ps3_host_stat_t
 
 #ifdef _WIN32
 static SRWLOCK s_save_lock = SRWLOCK_INIT;
 static void save_lock(void)   { AcquireSRWLockExclusive(&s_save_lock); }
 static void save_unlock(void) { ReleaseSRWLockExclusive(&s_save_lock); }
+static int save_trylock(void) { return TryAcquireSRWLockExclusive(&s_save_lock); }
+static void sleep_ms(unsigned ms) { Sleep(ms); }
 static s64 filetime_to_unix(FILETIME ft)
 {
     ULARGE_INTEGER u;
@@ -46,6 +44,8 @@ static s64 filetime_to_unix(FILETIME ft)
 static pthread_mutex_t s_save_lock = PTHREAD_MUTEX_INITIALIZER;
 static void save_lock(void)   { pthread_mutex_lock(&s_save_lock); }
 static void save_unlock(void) { pthread_mutex_unlock(&s_save_lock); }
+static int save_trylock(void) { return pthread_mutex_trylock(&s_save_lock) == 0; }
+static void sleep_ms(unsigned ms) { usleep(ms * 1000u); }
 #endif
 
 static volatile int s_shutting_down = 0;
@@ -60,18 +60,20 @@ void cellSaveData_set_load_callback(ps3_savedata_load_cb cb)
 void ps3_savedata_shutdown(void)
 {
     __atomic_store_n(&s_shutting_down, 1, __ATOMIC_RELEASE);
-    save_lock();
-    save_unlock();
+    for (unsigned waited = 0; waited < 5000u; waited++) {
+        if (save_trylock()) {
+            save_unlock();
+            return;
+        }
+        sleep_ms(1);
+    }
+    fprintf(stderr, "[cellSaveData] exit: a save was still in progress after 5 s\n");
 }
 
 static int save_file_path(char* out, size_t cap, const char* save_path, const char* name, const char* suffix)
 {
     if (!ps3_path_format(out, cap, "%s/%s%s", save_path, name, suffix)) return 0;
-#ifdef _WIN32
-    for (char* p = out; *p; p++) {
-        if (*p == '/') *p = '\\';
-    }
-#endif
+    host_native_slashes(out);
     return 1;
 }
 
@@ -174,25 +176,6 @@ static void adopt_gamedata_root(void)
     s_save_root = root;
 }
 
-static void ensure_dirs(const char* path)
-{
-    const size_t n = strlen(path) + 1;
-    char* tmp = (char*)malloc(n);
-    if (!tmp) return;
-    memcpy(tmp, path, n);
-
-    for (char* p = tmp + 1; *p; p++) {
-        if (*p == '/' || *p == '\\') {
-            char saved = *p;
-            *p = '\0';
-            HOST_MKDIR(tmp);
-            *p = saved;
-        }
-    }
-    HOST_MKDIR(tmp);
-    free(tmp);
-}
-
 #define SAVEDATA_PATH_SUFFIX_MAX (1 + CELL_SAVEDATA_FILENAME_SIZE + sizeof(".tmp"))
 
 static int build_save_path(char* buf, size_t buf_size, const char* dirName)
@@ -200,11 +183,7 @@ static int build_save_path(char* buf, size_t buf_size, const char* dirName)
     adopt_gamedata_root();
     const int n = snprintf(buf, buf_size, "%s/%s", s_save_root, dirName);
     if (n < 0 || (size_t)n + SAVEDATA_PATH_SUFFIX_MAX > buf_size) return 0;
-#ifdef _WIN32
-    for (char* p = buf; *p; p++) {
-        if (*p == '/') *p = '\\';
-    }
-#endif
+    host_native_slashes(buf);
     return 1;
 }
 
@@ -216,39 +195,24 @@ static const char* savedata_host_str(const char* p)
     return p;
 }
 
-static int dir_exists(const char* path)
-{
-    HOST_STAT_T st;
-    if (HOST_STAT(path, &st) != 0)
-        return 0;
-#ifdef _WIN32
-    return (st.st_mode & _S_IFDIR) != 0;
-#else
-    return S_ISDIR(st.st_mode);
-#endif
-}
-
 static int dir_has_save(const char* path)
 {
-    if (!dir_exists(path)) return 0;
+    if (!host_dir_exists(path)) return 0;
     char sfo[PS3_HOST_PATH_MAX];
-    HOST_STAT_T st;
-    return save_file_path(sfo, sizeof(sfo), path, "PARAM.SFO", "") && HOST_STAT(sfo, &st) == 0;
+    return save_file_path(sfo, sizeof(sfo), path, "PARAM.SFO", "") && host_path_kind(sfo) >= 0;
 }
 
 #define SAVEDATA_SCRATCH_BASE  0x024E0000u
 #define SAVEDATA_SCRATCH_SIZE  0x00020000u
 
-static uint32_t s_scratch_base = SAVEDATA_SCRATCH_BASE;
-static uint32_t s_scratch_size = SAVEDATA_SCRATCH_SIZE;
 static uint32_t s_scratch_next = SAVEDATA_SCRATCH_BASE;
 
-static void scratch_reset(void) { s_scratch_next = s_scratch_base; }
+static void scratch_reset(void) { s_scratch_next = SAVEDATA_SCRATCH_BASE; }
 
 static uint32_t scratch_alloc(uint32_t size)
 {
     size = (size + 0xF) & ~0xFu;
-    if ((u64)s_scratch_next + size > (u64)s_scratch_base + s_scratch_size)
+    if ((u64)s_scratch_next + size > (u64)SAVEDATA_SCRATCH_BASE + SAVEDATA_SCRATCH_SIZE)
         return 0;
     uint32_t addr = s_scratch_next;
     s_scratch_next += size;
@@ -256,18 +220,10 @@ static uint32_t scratch_alloc(uint32_t size)
     return addr;
 }
 
-static void marshal_cbresult_init(uint32_t addr, s32 result, uint32_t userdata_ea)
+static void marshal_cbresult_init(uint32_t addr, uint32_t userdata_ea)
 {
-    vm_write32(addr + 0,  (uint32_t)result);
-    vm_write32(addr + 4,  0);
-    vm_write32(addr + 8,  0);
-    vm_write32(addr + 12, 0);
+    vm_write32(addr + 0,  (uint32_t)CELL_SAVEDATA_CBRESULT_OK_NEXT);
     vm_write32(addr + 16, userdata_ea);
-}
-
-static s32 marshal_cbresult_read_result(uint32_t addr)
-{
-    return (s32)vm_read32(addr + 0);
 }
 
 #define SAVEDATA_STATGET_SIZE   1704u
@@ -286,7 +242,7 @@ static s32 dispatch_func_file(uint32_t func_opd, uint32_t* userdata_ea,
     u32 get_ea = scratch_alloc(SAVEDATA_FILEGET_SIZE);
     u32 set_ea = scratch_alloc(SAVEDATA_FILESET_SIZE);
     if (!cb_ea || !get_ea || !set_ea) return CELL_SAVEDATA_CBRESULT_ERR_FAILURE;
-    marshal_cbresult_init(cb_ea, CELL_SAVEDATA_CBRESULT_OK_NEXT, *userdata_ea);
+    marshal_cbresult_init(cb_ea, *userdata_ea);
     vm_write32(get_ea, exc_size);
     g_ps3_guest_caller(func_opd, cb_ea, get_ea, set_ea, 0, 0, 0, 0, 0);
     *userdata_ea = vm_read32(cb_ea + 16);
@@ -301,33 +257,11 @@ static s32 dispatch_func_file(uint32_t func_opd, uint32_t* userdata_ea,
     out->fileBufSize = vm_read32(set_ea + 40);
     out->fileBuf = buffer ? vm_base + buffer : NULL;
     if (buffer && out->fileBufSize) vm_commit(buffer, out->fileBufSize);
-    return marshal_cbresult_read_result(cb_ea);
+    return (s32)vm_read32(cb_ea);
 }
 
-static void marshal_statget_init(uint32_t addr, int is_new, const char* dirName,
-                                  s32 sizeKB, u32 fileNum)
-{
-    vm_write32(addr + 0,    1024 * 1024);
-    vm_write32(addr + 4,    is_new ? 1 : 0);
-    vm_write64(addr + 8,    0);
-    vm_write64(addr + 16,   0);
-    vm_write64(addr + 24,   0);
-    if (dirName) {
-        size_t len = strnlen(dirName, CELL_SAVEDATA_DIRNAME_SIZE - 1);
-        memcpy(vm_base + addr + 32, dirName, len);
-        ((char*)vm_base)[addr + 32 + len] = 0;
-    }
-    vm_write32(addr + 1616, 0);
-    vm_write32(addr + 1620, (uint32_t)sizeKB);
-    vm_write32(addr + 1624, 0);
-    vm_write32(addr + 1628, fileNum);
-    vm_write32(addr + 1632, 0);
-    vm_write32(addr + 1636, 0);
-}
-
-static s32 dispatch_func_stat_full(uint32_t func_opd, int is_new, const char* dirName,
-                                   uint32_t* userdata_ea, const CellSaveDataStatGet* input,
-                                   CellSaveDataStatSet* output)
+static s32 dispatch_func_stat(uint32_t func_opd, uint32_t* userdata_ea,
+                              const CellSaveDataStatGet* input, CellSaveDataStatSet* output)
 {
     if (!g_ps3_guest_caller) return CELL_SAVEDATA_CBRESULT_ERR_FAILURE;
 
@@ -340,46 +274,43 @@ static s32 dispatch_func_stat_full(uint32_t func_opd, int is_new, const char* di
         return CELL_SAVEDATA_CBRESULT_ERR_FAILURE;
     }
 
-    marshal_cbresult_init(cb_ea, CELL_SAVEDATA_CBRESULT_OK_NEXT, *userdata_ea);
-    marshal_statget_init(get_ea, is_new, dirName, 0, 0);
-    if (input) {
-        vm_write32(get_ea, (u32)input->hddFreeSizeKB);
-        vm_write64(get_ea + 8, (u64)input->dir.st_atime);
-        vm_write64(get_ea + 16, (u64)input->dir.st_mtime);
-        vm_write64(get_ea + 24, (u64)input->dir.st_ctime);
-        memcpy(vm_base + get_ea + 64, &input->getParam, 1552);
-        vm_write32(get_ea + 64 + 1280, input->getParam.attribute);
-        vm_write32(get_ea + 1616, input->bind);
-        vm_write32(get_ea + 1620, (u32)input->sizeKB);
-        vm_write32(get_ea + 1624, (u32)input->sysSizeKB);
-        vm_write32(get_ea + 1628, input->fileNum);
-        vm_write32(get_ea + 1632, input->fileListNum);
-        u32 files = input->fileListNum ? scratch_alloc(input->fileListNum * 56) : 0;
-        if (input->fileListNum && !files) return CELL_SAVEDATA_CBRESULT_ERR_FAILURE;
-        vm_write32(get_ea + 1636, files);
-        for (u32 i = 0; i < input->fileListNum; i++) {
-            const CellSaveDataFileStat* f = input->fileList + i;
-            u32 dst = files + i * 56;
-            vm_write32(dst, f->fileType); vm_write64(dst + 8, f->st_size);
-            vm_write64(dst + 16, (u64)f->st_atime);
-            vm_write64(dst + 24, (u64)f->st_mtime);
-            vm_write64(dst + 32, (u64)f->st_ctime);
-            memcpy(vm_base + dst + 40, f->fileName, CELL_SAVEDATA_FILENAME_SIZE);
-        }
+    marshal_cbresult_init(cb_ea, *userdata_ea);
+    vm_write32(get_ea, (u32)input->hddFreeSizeKB);
+    vm_write32(get_ea + 4, input->isNewData);
+    vm_write64(get_ea + 8, (u64)input->dir.st_atime);
+    vm_write64(get_ea + 16, (u64)input->dir.st_mtime);
+    vm_write64(get_ea + 24, (u64)input->dir.st_ctime);
+    memcpy(vm_base + get_ea + 32, input->dir.dirName, strnlen(input->dir.dirName, CELL_SAVEDATA_DIRNAME_SIZE - 1));
+    memcpy(vm_base + get_ea + 64, &input->getParam, 1552);
+    vm_write32(get_ea + 64 + 1280, input->getParam.attribute);
+    vm_write32(get_ea + 1616, input->bind);
+    vm_write32(get_ea + 1620, (u32)input->sizeKB);
+    vm_write32(get_ea + 1624, (u32)input->sysSizeKB);
+    vm_write32(get_ea + 1628, input->fileNum);
+    vm_write32(get_ea + 1632, input->fileListNum);
+    u32 files = input->fileListNum ? scratch_alloc(input->fileListNum * 56) : 0;
+    if (input->fileListNum && !files) return CELL_SAVEDATA_CBRESULT_ERR_FAILURE;
+    vm_write32(get_ea + 1636, files);
+    for (u32 i = 0; i < input->fileListNum; i++) {
+        const CellSaveDataFileStat* f = input->fileList + i;
+        u32 dst = files + i * 56;
+        vm_write32(dst, f->fileType); vm_write64(dst + 8, f->st_size);
+        vm_write64(dst + 16, (u64)f->st_atime);
+        vm_write64(dst + 24, (u64)f->st_mtime);
+        vm_write64(dst + 32, (u64)f->st_ctime);
+        memcpy(vm_base + dst + 40, f->fileName, CELL_SAVEDATA_FILENAME_SIZE);
     }
 
     printf("[cellSaveData] dispatching funcStat OPD=0x%08X (cb=0x%X get=0x%X set=0x%X, isNew=%d, userdata=0x%08X)\n",
-           func_opd, cb_ea, get_ea, set_ea, is_new, *userdata_ea);
+           func_opd, cb_ea, get_ea, set_ea, (int)input->isNewData, *userdata_ea);
     g_ps3_guest_caller(func_opd, cb_ea, get_ea, set_ea, 0, 0, 0, 0, 0);
 
     *userdata_ea = vm_read32(cb_ea + 16);
-    if (output) {
-        u32 params = vm_read32(set_ea);
-        output->setParam = params ? (CellSaveDataSystemFileParam*)(vm_base + params) : NULL;
-        output->reCreateMode = vm_read32(set_ea + 4);
-        output->indicator = NULL;
-    }
-    s32 result = marshal_cbresult_read_result(cb_ea);
+    u32 params = vm_read32(set_ea);
+    output->setParam = params ? (CellSaveDataSystemFileParam*)(vm_base + params) : NULL;
+    output->reCreateMode = vm_read32(set_ea + 4);
+    output->indicator = NULL;
+    s32 result = (s32)vm_read32(cb_ea);
     printf("[cellSaveData] funcStat returned cbResult.result=%d\n", result);
     return result;
 }
@@ -501,8 +432,8 @@ static u32 enumerate_save_files(const char* save_path,
             if (de->d_name[0] == '.' || savedata_system_file(de->d_name))
                 continue;
             char full[PS3_HOST_PATH_MAX];
-            HOST_STAT_T st;
-            if (!save_file_path(full, sizeof(full), save_path, de->d_name, "") || HOST_STAT(full, &st) != 0)
+            ps3_host_stat_t st;
+            if (!save_file_path(full, sizeof(full), save_path, de->d_name, "") || ps3_utf8_stat64(full, &st) != 0)
                 continue;
             if (S_ISDIR(st.st_mode))
                 continue;
@@ -512,11 +443,7 @@ static u32 enumerate_save_files(const char* save_path,
                 strncpy(fileList[count].fileName, de->d_name,
                         CELL_SAVEDATA_FILENAME_SIZE - 1);
                 fileList[count].st_size = (u64)st.st_size;
-#ifdef _WIN32
-                fileList[count].st_atime = (s64)st.st_atime;
-                fileList[count].st_mtime = (s64)st.st_mtime;
-                fileList[count].st_ctime = (s64)st.st_ctime;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
                 fileList[count].st_atime = (s64)st.st_atimespec.tv_sec;
                 fileList[count].st_mtime = (s64)st.st_mtimespec.tv_sec;
                 fileList[count].st_ctime = (s64)st.st_ctimespec.tv_sec;
@@ -586,7 +513,7 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set, save
 
     case CELL_SAVEDATA_FILEOP_WRITE:
     case CELL_SAVEDATA_FILEOP_WRITE_NOTRUNC: {
-        ensure_dirs(save_path);
+        host_mkdirs(save_path);
         size_t write_size = (size_t)set->fileSize;
         if (write_size > set->fileBufSize) write_size = set->fileBufSize;
         staged_file* sf = tx ? tx_find(tx, name) : NULL;
@@ -721,9 +648,6 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
                                    CellSaveDataFileCallback funcFile,
                                    void* userdata)
 {
-    if (!dirName || !funcStat)
-        return CELL_SAVEDATA_ERROR_PARAM;
-
     char save_path[PS3_HOST_PATH_MAX];
     if (!build_save_path(save_path, sizeof(save_path), dirName)) {
         printf("[cellSaveData] save path for dir='%s' under '%s' is too long\n", dirName, s_save_root);
@@ -735,7 +659,7 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
     printf("[cellSaveData] %s dir='%s' (new=%d)\n",
            is_save ? "SAVE" : "LOAD", dirName, is_new);
 
-    u32 file_list_max = setBuf ? vm_read32((u32)(uintptr_t)setBuf + 4) : 64;
+    u32 file_list_max = vm_read32((u32)(uintptr_t)setBuf + 4);
     if (file_list_max > CELL_SAVEDATA_LISTITEM_MAX) return CELL_SAVEDATA_ERROR_PARAM;
     CellSaveDataFileStat* fileList = NULL;
     u32 fileNum = 0;
@@ -755,8 +679,8 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
     strncpy(statGet.dir.dirName, dirName, CELL_SAVEDATA_DIRNAME_SIZE - 1);
 
     if (!is_new) {
-        HOST_STAT_T hst;
-        if (HOST_STAT(save_path, &hst) == 0) {
+        ps3_host_stat_t hst;
+        if (ps3_utf8_stat64(save_path, &hst) == 0) {
 #ifdef _WIN32
             statGet.dir.st_atime = (s64)hst.st_atime;
             statGet.dir.st_mtime = (s64)hst.st_mtime;
@@ -777,25 +701,17 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
     statGet.fileNum = fileNum;
     statGet.fileListNum = fileNum < file_list_max ? fileNum : file_list_max;
     statGet.fileList = fileList;
-    statGet.bind = 0;
-    statGet.sizeKB = 0;
-    statGet.sysSizeKB = 0;
-
-    CellSaveDataCBResult cbResult;
-    memset(&cbResult, 0, sizeof(cbResult));
-    cbResult.result = CELL_SAVEDATA_CBRESULT_OK_NEXT;
 
     CellSaveDataStatSet statSet;
     memset(&statSet, 0, sizeof(statSet));
 
     u32 callback_userdata = (u32)(uintptr_t)userdata;
-    cbResult.result = dispatch_func_stat_full((uint32_t)(uintptr_t)funcStat, is_new,
-                         dirName, &callback_userdata, &statGet, &statSet);
+    s32 result = dispatch_func_stat((uint32_t)(uintptr_t)funcStat, &callback_userdata, &statGet, &statSet);
 
-    if (cbResult.result < 0) {
-        printf("[cellSaveData] stat callback returned error %d\n", cbResult.result);
+    if (result < 0) {
+        printf("[cellSaveData] stat callback returned error %d\n", result);
         free(fileList);
-        if (cbResult.result == CELL_SAVEDATA_CBRESULT_ERR_NODATA)
+        if (result == CELL_SAVEDATA_CBRESULT_ERR_NODATA)
             return CELL_SAVEDATA_ERROR_NODATA;
         return CELL_SAVEDATA_ERROR_CBRESULT;
     }
@@ -811,13 +727,12 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
     save_tx tx;
     tx.count = 0;
 
-    if (funcFile && cbResult.result == CELL_SAVEDATA_CBRESULT_OK_NEXT) {
+    if (funcFile && result == CELL_SAVEDATA_CBRESULT_OK_NEXT) {
         u32 exc_size = 0;
         while (1) {
             CellSaveDataFileSet fileSet;
-            cbResult.result = dispatch_func_file((u32)(uintptr_t)funcFile,
-                                                 &callback_userdata, exc_size, &fileSet);
-            if (cbResult.result != CELL_SAVEDATA_CBRESULT_OK_NEXT) break;
+            result = dispatch_func_file((u32)(uintptr_t)funcFile, &callback_userdata, exc_size, &fileSet);
+            if (result != CELL_SAVEDATA_CBRESULT_OK_NEXT) break;
             s32 exc = process_file_op(save_path, &fileSet, &tx);
             printf("[cellSaveData] file op=%u type=%u name='%s' off=%u size=%u buf=%u -> %d\n",
                    fileSet.fileOperation, fileSet.fileType,
@@ -830,9 +745,9 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
 
     free(fileList);
 
-    if (cbResult.result < 0) {
+    if (result < 0) {
         tx_abort(&tx, save_path);
-        if (cbResult.result == CELL_SAVEDATA_CBRESULT_ERR_NODATA)
+        if (result == CELL_SAVEDATA_CBRESULT_ERR_NODATA)
             return CELL_SAVEDATA_ERROR_NODATA;
         return CELL_SAVEDATA_ERROR_CBRESULT;
     }
@@ -843,7 +758,7 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
     }
 
     if (has_param) {
-        ensure_dirs(save_path);
+        host_mkdirs(save_path);
         write_param_sfo(save_path, &saved_params);
     }
 
@@ -868,6 +783,19 @@ static s32 savedata_execute(const char* dirName, int is_save,
     return r;
 }
 
+static s32 savedata_auto(const char* op, int is_save, u32 version, const char* dirName,
+                         CellSaveDataSetBuf* setBuf, CellSaveDataStatCallback funcStat,
+                         CellSaveDataFileCallback funcFile, void* userdata)
+{
+    dirName = savedata_host_str(dirName);
+    printf("[cellSaveData] %s(version=%u, dir='%s')\n", op, version, dirName ? dirName : "<null>");
+    if (!dirName || !setBuf || !funcStat)
+        return CELL_SAVEDATA_ERROR_PARAM;
+
+    s32 r = savedata_execute(dirName, is_save, setBuf, funcStat, funcFile, userdata);
+    return !is_save && r == CELL_SAVEDATA_ERROR_NODATA ? CELL_OK : r;
+}
+
 s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
                            u32 errDialog,
                            CellSaveDataSetBuf* setBuf,
@@ -875,17 +803,7 @@ s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
                            CellSaveDataFileCallback funcFile,
                            u32 container, void* userdata)
 {
-    dirName = savedata_host_str(dirName);
-    (void)version; (void)errDialog; (void)setBuf; (void)funcFile;
-    (void)container;
-    printf("[cellSaveData] AutoLoad2(version=%u, dir='%s')\n",
-           version, dirName ? dirName : "<null>");
-
-    if (!dirName || !setBuf || !funcStat)
-        return CELL_SAVEDATA_ERROR_PARAM;
-
-    s32 r = savedata_execute(dirName, 0, setBuf, funcStat, funcFile, userdata);
-    return r == CELL_SAVEDATA_ERROR_NODATA ? CELL_OK : r;
+    return savedata_auto("AutoLoad2", 0, version, dirName, setBuf, funcStat, funcFile, userdata);
 }
 
 s32 cellSaveDataDelete2(u32 container)
@@ -902,14 +820,7 @@ s32 cellSaveDataAutoSave(u32 version, const char* dirName,
                           CellSaveDataFileCallback funcFile,
                           u32 container, void* userdata)
 {
-    dirName = savedata_host_str(dirName);
-    (void)errDialog; (void)funcFile; (void)container;
-    printf("[cellSaveData] AutoSave(version=%u, dir='%s')\n",
-           version, dirName ? dirName : "<null>");
-    if (!dirName || !setBuf || !funcStat)
-        return CELL_SAVEDATA_ERROR_PARAM;
-
-    return savedata_execute(dirName, 1, setBuf, funcStat, funcFile, userdata);
+    return savedata_auto("AutoSave", 1, version, dirName, setBuf, funcStat, funcFile, userdata);
 }
 
 s32 cellSaveDataAutoLoad(u32 version, const char* dirName,
@@ -919,16 +830,7 @@ s32 cellSaveDataAutoLoad(u32 version, const char* dirName,
                           CellSaveDataFileCallback funcFile,
                           u32 container, void* userdata)
 {
-    dirName = savedata_host_str(dirName);
-    (void)version; (void)errDialog; (void)setBuf; (void)funcFile;
-    (void)container;
-    printf("[cellSaveData] AutoLoad(version=%u, dir='%s')\n",
-           version, dirName ? dirName : "<null>");
-    if (!dirName || !setBuf || !funcStat)
-        return CELL_SAVEDATA_ERROR_PARAM;
-
-    s32 r = savedata_execute(dirName, 0, setBuf, funcStat, funcFile, userdata);
-    return r == CELL_SAVEDATA_ERROR_NODATA ? CELL_OK : r;
+    return savedata_auto("AutoLoad", 0, version, dirName, setBuf, funcStat, funcFile, userdata);
 }
 
 #include "../../runtime/ppu/ppu_context.h"
@@ -937,53 +839,21 @@ extern void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_
 
 #define SAVEDATA_ARG9_SP_OFF 112u
 
-static uint32_t savedata_arg9(ppu_context* ctx)
+static void savedata_user_auto(ppu_context* ctx, const char* op, int is_save)
 {
-    uint32_t sp = (uint32_t)ctx->gpr[1];
-    return (uint32_t)vm_read64(sp + SAVEDATA_ARG9_SP_OFF);
+    uint32_t userdata = (uint32_t)vm_read64((uint32_t)ctx->gpr[1] + SAVEDATA_ARG9_SP_OFF);
+    printf("[cellSaveData] User%s(user=%u, userdata=0x%08X)\n", op, (u32)ctx->gpr[4], userdata);
+    ctx->gpr[3] = (uint64_t)(int64_t)
+        savedata_auto(is_save ? "AutoSave" : "AutoLoad2", is_save, (u32)ctx->gpr[3],
+                      (const char*)(uintptr_t)(u32)ctx->gpr[5],
+                      (CellSaveDataSetBuf*)(uintptr_t)(u32)ctx->gpr[7],
+                      (CellSaveDataStatCallback)(uintptr_t)(u32)ctx->gpr[8],
+                      (CellSaveDataFileCallback)(uintptr_t)(u32)ctx->gpr[9],
+                      (void*)(uintptr_t)userdata);
 }
 
-static void hle_cellSaveDataUserAutoLoad(ppu_context* ctx)
-{
-    u32   version   = (u32)ctx->gpr[3];
-    u32   userId    = (u32)ctx->gpr[4];
-    const char* dir = (const char*)(uintptr_t)(u32)ctx->gpr[5];
-    u32   errDialog = (u32)ctx->gpr[6];
-    void* setBuf    = (void*)(uintptr_t)(u32)ctx->gpr[7];
-    void* funcStat  = (void*)(uintptr_t)(u32)ctx->gpr[8];
-    void* funcFile  = (void*)(uintptr_t)(u32)ctx->gpr[9];
-    u32   container = (u32)ctx->gpr[10];
-    uint32_t userdata = savedata_arg9(ctx);
-
-    printf("[cellSaveData] UserAutoLoad(user=%u, userdata=0x%08X)\n", userId, userdata);
-    ctx->gpr[3] = (uint64_t)(int64_t)(s32)
-        cellSaveDataAutoLoad2(version, dir, errDialog,
-                              (CellSaveDataSetBuf*)setBuf,
-                              (CellSaveDataStatCallback)funcStat,
-                              (CellSaveDataFileCallback)funcFile,
-                              container, (void*)(uintptr_t)userdata);
-}
-
-static void hle_cellSaveDataUserAutoSave(ppu_context* ctx)
-{
-    u32   version   = (u32)ctx->gpr[3];
-    u32   userId    = (u32)ctx->gpr[4];
-    const char* dir = (const char*)(uintptr_t)(u32)ctx->gpr[5];
-    u32   errDialog = (u32)ctx->gpr[6];
-    void* setBuf    = (void*)(uintptr_t)(u32)ctx->gpr[7];
-    void* funcStat  = (void*)(uintptr_t)(u32)ctx->gpr[8];
-    void* funcFile  = (void*)(uintptr_t)(u32)ctx->gpr[9];
-    u32   container = (u32)ctx->gpr[10];
-    uint32_t userdata = savedata_arg9(ctx);
-
-    printf("[cellSaveData] UserAutoSave(user=%u, userdata=0x%08X)\n", userId, userdata);
-    ctx->gpr[3] = (uint64_t)(int64_t)(s32)
-        cellSaveDataAutoSave(version, dir, errDialog,
-                             (CellSaveDataSetBuf*)setBuf,
-                             (CellSaveDataStatCallback)funcStat,
-                             (CellSaveDataFileCallback)funcFile,
-                             container, (void*)(uintptr_t)userdata);
-}
+static void hle_cellSaveDataUserAutoLoad(ppu_context* ctx) { savedata_user_auto(ctx, "AutoLoad", 0); }
+static void hle_cellSaveDataUserAutoSave(ppu_context* ctx) { savedata_user_auto(ctx, "AutoSave", 1); }
 
 void cellSaveData_register_ctx_handlers(void)
 {
@@ -998,7 +868,6 @@ s32 cellSaveDataUserAutoLoad(u32 version, u32 userId, const char* dirName,
                              CellSaveDataStatCallback funcStat,
                              CellSaveDataFileCallback funcFile, u32 container)
 {
-    (void)userId;
     printf("[cellSaveData] UserAutoLoad(user=%u) [8-arg path: userdata unavailable]\n", userId);
     return cellSaveDataAutoLoad(version, dirName, errDialog, setBuf,
                                 funcStat, funcFile, container, NULL);

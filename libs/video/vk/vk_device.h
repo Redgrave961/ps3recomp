@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -22,6 +23,7 @@ struct vk_caps {
     bool pipeline_library;
     bool custom_border_color;
     bool custom_border_without_format;
+    bool border_color_swizzle;
     bool depth_clip_enable;
     bool provoking_vertex;
     bool maintenance5;
@@ -34,6 +36,8 @@ struct vk_caps {
     bool rgba16_unorm;
     bool r8_srgb;
     bool r8g8_srgb;
+    bool bgra8_snorm;
+    bool r16g16_snorm;
     bool r16_uint_storage;
     uint32_t max_custom_border_samplers;
 };
@@ -60,8 +64,8 @@ struct vk_device {
     void (*fatal)(VkResult result, const char* call) = nullptr;
 };
 
-bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t count);
-bool vk_device_create(vk_device& d, VkSurfaceKHR surface);
+bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t count, const std::vector<std::string>& optional);
+bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<std::vector<std::string>(VkPhysicalDevice)>& optional);
 [[noreturn]] void vk_fatal(const vk_device& d, VkResult result, const char* call);
 inline void vk_must(const vk_device& d, VkResult result, const char* call)
 {

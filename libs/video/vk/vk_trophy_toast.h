@@ -2,8 +2,12 @@
 
 #include "vk_device.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +29,20 @@ private:
         std::vector<uint8_t> png;
     };
 
+    struct card_job {
+        pending_item item;
+        uint32_t ref_h = 0;
+        bool fresh = false;
+    };
+
+    struct card {
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint32_t ref_h = 0;
+        bool fresh = false;
+    };
+
     struct retired_tex {
         VkImage img = VK_NULL_HANDLE;
         VmaAllocation mem = VK_NULL_HANDLE;
@@ -36,12 +54,12 @@ private:
 
     bool ensure_pipeline(VkFormat format);
     void ensure_font();
-    void render_card(const pending_item& item, uint32_t ref_h);
+    void render_card(const pending_item& item, uint32_t ref_h, card& out);
     void upload_card(VkCommandBuffer cmd);
     void retire_current();
     void gc_retired();
     void play_chime();
-    void poll_chime();
+    void worker_main();
 
     vk_device* m_d = nullptr;
     VkPipelineCache m_cache = VK_NULL_HANDLE;
@@ -67,15 +85,21 @@ private:
     std::vector<retired_tex> m_retired;
     std::deque<pending_item> m_queue;
     bool m_active = false;
+    bool m_busy = false;
     uint64_t m_start_ns = 0;
     uint64_t m_hold_ns = 4500000000ull;
     uint32_t m_built_ref_h = 0;
+
+    std::mutex m_work_lock;
+    std::condition_variable m_work_cv;
+    std::optional<card_job> m_job;
+    std::optional<card> m_done;
 
     bool m_font_tried = false;
     std::vector<uint8_t> m_font_data;
 
     SDL_AudioStream* m_chime_stream = nullptr;
-    uint64_t m_chime_end_ns = 0;
+    std::chrono::steady_clock::time_point m_chime_end{};
 };
 
 }

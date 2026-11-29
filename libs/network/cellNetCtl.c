@@ -14,7 +14,6 @@
 #include <sys/socket.h>
 #include <netdb.h>
 #include <unistd.h>
-#include <ifaddrs.h>
 #endif
 
 static int s_netctl_initialized = 0;
@@ -34,67 +33,30 @@ typedef struct {
 
 static NetCtlHandlerSlot s_handlers[CELL_NET_CTL_HANDLER_MAX];
 
-static int netctl_get_host_ip(char* buf, size_t buflen)
+static void netctl_get_host_ip(char* buf, size_t buflen)
 {
+    char hostname[256];
+    struct addrinfo hints, *res = NULL;
 #ifdef _WIN32
     WSADATA wsa;
-    char hostname[256];
-    struct addrinfo hints, *res;
-    int ret;
-
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
-        goto fallback;
-
-    if (gethostname(hostname, sizeof(hostname)) != 0) {
-        WSACleanup();
-        goto fallback;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        snprintf(buf, buflen, "192.168.1.100");
+        return;
     }
-
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-
-    ret = getaddrinfo(hostname, NULL, &hints, &res);
-    if (ret != 0 || !res) {
-        WSACleanup();
-        goto fallback;
-    }
-
-    {
-        struct sockaddr_in* addr = (struct sockaddr_in*)res->ai_addr;
-        u8* ip = (u8*)&addr->sin_addr;
-        snprintf(buf, buflen, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
-    }
-    freeaddrinfo(res);
-    return 1;
-#else
-    char hostname[256];
-    struct addrinfo hints, *res;
-    int ret;
-
-    if (gethostname(hostname, sizeof(hostname)) != 0)
-        goto fallback;
-
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-
-    ret = getaddrinfo(hostname, NULL, &hints, &res);
-    if (ret != 0 || !res)
-        goto fallback;
-
-    {
-        struct sockaddr_in* addr = (struct sockaddr_in*)res->ai_addr;
-        u8* ip = (u8*)&addr->sin_addr;
-        snprintf(buf, buflen, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
-    }
-    freeaddrinfo(res);
-    return 1;
 #endif
-
-fallback:
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (gethostname(hostname, sizeof(hostname)) == 0 && getaddrinfo(hostname, NULL, &hints, &res) == 0 && res) {
+        const u8* ip = (const u8*)&((struct sockaddr_in*)res->ai_addr)->sin_addr;
+        snprintf(buf, buflen, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+        freeaddrinfo(res);
+        return;
+    }
+#ifdef _WIN32
+    WSACleanup();
+#endif
     snprintf(buf, buflen, "192.168.1.100");
-    return 0;
 }
 
 s32 cellNetCtlInit(void)
@@ -125,12 +87,8 @@ s32 cellNetCtlGetState(s32* state)
     if (!state)
         return CELL_NET_CTL_ERROR_INVALID_ADDR;
 
-    if (!netctl_online()) {
-        vm_write32((uint32_t)(uintptr_t)state, CELL_NET_CTL_STATE_Disconnected);
-        return CELL_OK;
-    }
-
-    vm_write32((uint32_t)(uintptr_t)state, CELL_NET_CTL_STATE_IPObtained);
+    vm_write32((uint32_t)(uintptr_t)state,
+               netctl_online() ? CELL_NET_CTL_STATE_IPObtained : CELL_NET_CTL_STATE_Disconnected);
     return CELL_OK;
 }
 
@@ -201,11 +159,7 @@ s32 cellNetCtlGetInfo(s32 code, CellNetCtlInfo* info)
         break;
 
     case CELL_NET_CTL_INFO_IP_CONFIG:
-        info->ip_config = 0;
-        break;
-
     case CELL_NET_CTL_INFO_HTTP_PROXY_CONFIG:
-        info->http_proxy_config = 0;
         break;
 
     case CELL_NET_CTL_INFO_UPNP_CONFIG:

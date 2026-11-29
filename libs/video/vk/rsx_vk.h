@@ -26,6 +26,7 @@ const rsx_renderer* rsx_vk_renderer(const char* title, const char* cache_path, c
 void rsx_vk_set_texture_patch(const rsx_vk_texture_patch* patch);
 void rsx_vk_set_resolution_scale(u32 num_x, u32 den_x, u32 num_y, u32 den_y);
 void rsx_vk_set_aa(enum rsx_vk_aa aa);
+void rsx_vk_set_sharpness(float sharpness);
 void rsx_vk_set_display(enum rsx_vk_display display);
 void rsx_vk_on_display_toggle(void (*listener)(enum rsx_vk_display display));
 void rsx_vk_set_frame_rate(int free_flips, u32 hz);
@@ -64,21 +65,22 @@ typedef struct rsx_vk_upscale_frame {
     float far_clip;
     float fov_y;
     float dt_ms;
-    float sharpness;
     float vel_scale_x;
     float vel_scale_y;
     float prev_jitter_x;
     float prev_jitter_y;
     int   reset;
+    int   hdr;
 } rsx_vk_upscale_frame;
 
 void rsx_vk_set_upscaler(int mode);
 int  rsx_vk_upscaler_active(void);
+int  rsx_vk_upscale_next(void);
 int  rsx_vk_upscaler_caps(void);
 const char* rsx_vk_upscaler_fsr_version(void);
 void rsx_vk_upscale_render_size(u32 display_w, u32 display_h, int mode, u32* out_w, u32* out_h);
 void rsx_vk_upscale_jitter(int mode, u32 render_w, u32 display_w, u32 frame_index, float* out_jx, float* out_jy);
-void rsx_vk_upscale_capture_velocity(void);
+void rsx_vk_upscale_capture_velocity(int keep_copy);
 void rsx_vk_upscale_trigger(const rsx_vk_upscale_frame* frame);
 void rsx_vk_on_crash(void);
 

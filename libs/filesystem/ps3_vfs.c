@@ -1,5 +1,6 @@
 #include "ps3_vfs.h"
 #include "ps3_aes.h"
+#include "ps3emu/nid.h"
 #include "../../runtime/memory/vm_track.h"
 
 #include <ctype.h>
@@ -99,48 +100,16 @@ static int image_read(const vfs_mount* m, uint64_t off, void* dst, size_t n)
 #endif
 }
 
-static uint32_t vfs_rol(uint32_t v, int c) { return v << c | v >> (32 - c); }
-
-static void vfs_sha1_64(const uint8_t in[64], uint8_t out[20])
-{
-    static const uint32_t iv[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
-    uint32_t h[5];
-    memcpy(h, iv, sizeof h);
-    uint8_t pad[64] = { 0x80 };
-    pad[62] = 0x02;
-    const uint8_t* blocks[2] = { in, pad };
-    for (int blk = 0; blk < 2; blk++) {
-        uint32_t w[80];
-        const uint8_t* p = blocks[blk];
-        for (int i = 0; i < 16; i++)
-            w[i] = (uint32_t)p[i * 4] << 24 | (uint32_t)p[i * 4 + 1] << 16 | (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
-        for (int i = 16; i < 80; i++) w[i] = vfs_rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-        uint32_t a = h[0], b = h[1], d = h[2], e = h[3], f = h[4];
-        for (int i = 0; i < 80; i++) {
-            const uint32_t t = i < 20 ? ((b & d) | (~b & e)) + 0x5A827999u
-                             : i < 40 ? (b ^ d ^ e) + 0x6ED9EBA1u
-                             : i < 60 ? ((b & d) | (b & e) | (d & e)) + 0x8F1BBCDCu
-                                      : (b ^ d ^ e) + 0xCA62C1D6u;
-            const uint32_t tmp = vfs_rol(a, 5) + t + f + w[i];
-            f = e; e = d; d = vfs_rol(b, 30); b = a; a = tmp;
-        }
-        h[0] += a; h[1] += b; h[2] += d; h[3] += e; h[4] += f;
-    }
-    for (int i = 0; i < 5; i++) {
-        out[i * 4]     = (uint8_t)(h[i] >> 24);
-        out[i * 4 + 1] = (uint8_t)(h[i] >> 16);
-        out[i * 4 + 2] = (uint8_t)(h[i] >> 8);
-        out[i * 4 + 3] = (uint8_t)h[i];
-    }
-}
-
 static void debug_pkg_xor(const vfs_mount* m, uint64_t blk_index, uint8_t* buf, size_t n)
 {
     uint8_t kbuf[64], digest[20];
     memcpy(kbuf, m->dbg_key, 64);
     for (size_t done = 0; done < n; done += 16, blk_index++) {
         for (int b = 0; b < 8; b++) kbuf[0x38 + b] = (uint8_t)(blk_index >> (56 - b * 8));
-        vfs_sha1_64(kbuf, digest);
+        ps3_sha1_ctx c;
+        ps3_sha1_init(&c);
+        ps3_sha1_update(&c, kbuf, sizeof kbuf);
+        ps3_sha1_final(&c, digest);
         const size_t chunk = n - done < 16 ? n - done : 16;
         for (size_t i = 0; i < chunk; i++) buf[done + i] ^= digest[i];
     }

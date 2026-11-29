@@ -237,7 +237,7 @@ The global registry holds up to **128 modules** (`PS3_MAX_MODULES`).
 
 The Python NID database tool provides:
 
-1. **2000+ precomputed NID-to-name mappings** derived from RPCS3's function tables and Sony SDK headers
+1. **About 940 precomputed NID-to-name mappings** derived from RPCS3's function tables and Sony SDK headers
 2. **NID computation** for new function names
 3. **Reverse lookup** from NID to function name
 4. **Module classification** — which NIDs belong to which modules
@@ -247,16 +247,16 @@ The Python NID database tool provides:
 ```bash
 # Look up a NID
 python tools/nid_database.py --lookup 0x718BF5F8
-# Output: cellFsOpen (module: cellFs)
+# Output: 0x718BF5F8 -> cellFs::cellFsOpen
 
 # Compute a NID from a function name
 python tools/nid_database.py --compute cellFsOpen
-# Output: 0x718BF5F8
+# Output: cellFsOpen -> 0x718BF5F8
 
 # List all NIDs for a module
-python tools/nid_database.py --module cellFs
-# Output: 0x718BF5F8  cellFsOpen
-#         0x4D5FF8E2  cellFsRead
+python tools/nid_database.py --dump-module cellFs
+# Output: Module: cellFs  (19 entries)
+#           0x99406D0B  cellFsChmod
 #         ...
 ```
 

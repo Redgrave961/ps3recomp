@@ -176,8 +176,6 @@ After the fix, on the Uncharted SPU image:
   bytes it can't identify (data, jump tables embedded in the executable
   segment) instead of matching them to bogus tables.
 
-The original tables are kept as `tools/spu_disasm.py.bak` for reference.
-
 ### 3. Correctness items — partially **done**
 
 Refactor + unit tests (`runtime/spu/spu_helpers.h`,
@@ -319,42 +317,6 @@ Still to do:
    cases and the shift-direction questions in §3.
 2. Diff execution against RPCS3 SPU traces for a real program (e.g. a SPURS
    job from the target game) once SPU images are extracted from the EBOOT.
-
-### Integration tests (runtime/spu/tests/)
-End-to-end tests that exercise the **whole pipeline** (encoder → wrap_spu_elf
-→ find_spu_functions → spu_lifter --auto-functions → gcc → harness) on
-hand-written SPU programs with known input/output. Per-test layout:
-`gen_test_<name>.py` (encoder + ELF wrap) + `test_<name>_main.c` (harness
-with channel-overriding stubs and asserts). `run_tests.sh` drives the
-suite.
-
-Current state (4 tests):
-
-| Test | What it exercises | Result |
-|---|---|---|
-| `sum` | loop with `rdch` × N, accumulator, `brnz`, `wrch` | PASS |
-| `shufb` | shufb special selectors (`0xC0`/`0xE0` magic bytes) | PASS |
-| `brsl_return` | function call via `brsl r0`, return via `bi $r0` | PASS |
-| `dma` | full MFC DMA round-trip (LSA/EAH/EAL/Size/TagID/Cmd channels, GET into LS, `lqd`, `wrch` out) | PASS |
-
-The original DMA failure was the §3 endianness gap surfacing: on an LE
-host the helpers store register lanes in native order so that `_u32[i]`
-gives lane i directly, but `spu_ls_read128`/`write128` were doing raw
-`memcpy` of LS bytes (which are big-endian, native to the SPU). Loading
-a quadword from LS therefore produced byte-swapped lanes.
-
-Fixed by making the two quadword LS helpers byte-swap per 4-byte lane,
-mirroring what `spu_ls_read32` already does. The same approach keeps the
-helper library untouched (every helper continued to work without
-modification) and only adds work at the LS-to-register boundary — i.e.
-the same line as the existing `spu_ls_read32` convention.
-
-The alternative — extracting "preferred slot" via explicit BE byte
-assembly in every channel consumer — would have required touching
-`spu_rdch`, `spu_wrch`, and every harness, plus rewriting `shufb` to
-swap indices on LS-loaded data. The per-lane swap in LS access is
-strictly less invasive and is the model the helper authors had already
-committed to.
 
 ## Discovery and registration coverage
 

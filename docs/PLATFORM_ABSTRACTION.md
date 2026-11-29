@@ -169,7 +169,7 @@ real host-socket handlers under libnet's export NIDs (`socket`, `sendto`,
 ones; the first registration of a NID wins.
 
 `libs/network/tests/test_sys_net.c` drives every handler through its NID over
-loopback, and runs in CI on all three platforms.
+loopback; `tools/test_sys_net.py` builds and runs it.
 
 ### Error Code Translation
 

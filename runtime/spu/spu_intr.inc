@@ -55,7 +55,7 @@ static int ps3_intr_level(uint32_t tag)
     unsigned n = (tag >> 8) & 0xFFu;
     if (n >= SPU_RAW_COUNT) return 0;
     if (!s_spu[n].used) return 0;
-    return (s_spu[n].int_stat & s_spu[n].int_mask) != 0;
+    return (__atomic_load_n(&s_spu[n].int_stat, __ATOMIC_SEQ_CST) & s_spu[n].int_mask) != 0;
 }
 
 int ps3_intr_wait(uint64_t thread)

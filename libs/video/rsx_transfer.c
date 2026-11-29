@@ -74,7 +74,7 @@ static int span_open(span* sp, u32 dma, u32 offset, u32 size)
     sp->ea = rsx_address(dma, offset, size);
     if (!sp->ea) return 0;
     rsx_tile t;
-    sp->tiled = dma == RSX_DMA_MAIN && rsx_tiling_active() && rsx_tiling_find(RSX_LOCATION_MAIN, offset, size, &t);
+    sp->tiled = dma == RSX_DMA_MAIN && rsx_tiling_find(RSX_LOCATION_MAIN, offset, size, &t);
     return 1;
 }
 

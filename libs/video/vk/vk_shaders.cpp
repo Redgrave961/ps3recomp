@@ -130,8 +130,7 @@ const vertex_program* shader_cache::vertex(const uint32_t* program_in, const rsx
     }; });
 }
 
-const fragment_program* shader_cache::fragment(const uint32_t* ucode, uint32_t max_words, const rsx_spv_fp_key& key, bool async,
-                                               uint32_t alphakill_units)
+const fragment_program* shader_cache::fragment(const uint32_t* ucode, uint32_t max_words, const rsx_spv_fp_key& key, bool async)
 {
     rsx_spv_fp_info scan{};
     const uint32_t end = rsx_spv_fragment_scan(ucode, max_words, &scan) == 0 ? std::min(scan.ucode_words, max_words) : 0;
@@ -151,8 +150,9 @@ const fragment_program* shader_cache::fragment(const uint32_t* ucode, uint32_t m
         if (scan.texture_mask & (1u << u)) dim_mask |= 3u << (u * 2u);
     mk.texture_dims &= dim_mask;
     mk.texture_shadow &= scan.texture_mask;
-    if ((mk.output_mask & RSX_SPV_FPOUT_ALPHAKILL) && !(alphakill_units & scan.texture_mask))
-        mk.output_mask &= ~RSX_SPV_FPOUT_ALPHAKILL;
+    const uint32_t alphakill_units = mk.output_mask / RSX_SPV_FPOUT_ALPHAKILL_UNIT0;
+    mk.output_mask %= RSX_SPV_FPOUT_ALPHAKILL_UNIT0;
+    if (alphakill_units && !(alphakill_units & scan.texture_mask)) mk.output_mask &= ~RSX_SPV_FPOUT_ALPHAKILL;
 
     thread_local std::vector<uint32_t> scratch;
     scratch.assign(ucode, ucode + end);

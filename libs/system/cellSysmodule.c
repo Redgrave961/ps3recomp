@@ -74,9 +74,6 @@ s32 cellSysmoduleLoadModule(u16 id)
     if (slot < 0)
         return CELL_SYSMODULE_ERROR_UNKNOWN;
 
-    if (s_module_loaded[slot])
-        return CELL_OK;
-
     s_module_loaded[slot] = 1;
     return CELL_OK;
 }

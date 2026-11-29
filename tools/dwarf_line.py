@@ -24,7 +24,7 @@ def parse_one_unit(data: bytes, o: int):
         min_inst = data[p]; p += 1
         if version >= 4:
             p += 1
-        default_is_stmt = data[p]; p += 1
+        p += 1
         line_base = struct.unpack_from(">b", data, p)[0]; p += 1
         line_range = data[p]; p += 1
         opcode_base = data[p]; p += 1

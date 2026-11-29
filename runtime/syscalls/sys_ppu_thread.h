@@ -61,6 +61,7 @@ ppu_context* ppu_thread_adopt(const char* name, uint32_t stack_size, int32_t pri
 void ppu_thread_note_block(uint64_t tid);
 int32_t ppu_thread_priority(uint64_t tid);
 int ppu_thread_exists(uint64_t tid);
+int ppu_thread_is_stack(uint32_t ea);
 uint64_t ppu_thread_register_main_priority(int32_t priority);
 int64_t sys_ppu_thread_exit(ppu_context* ctx);
 int64_t sys_ppu_thread_join(ppu_context* ctx);

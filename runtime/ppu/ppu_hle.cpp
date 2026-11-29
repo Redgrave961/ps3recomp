@@ -86,8 +86,8 @@ typedef uint64_t (*hle_generic)(uint64_t, uint64_t, uint64_t, uint64_t,
 
 void vm_write64(uint64_t addr, uint64_t val);
 
-extern "C" uint32_t    g_last_hle_nid  = 0;
-extern "C" const char* g_last_hle_name = "";
+extern "C" PPU_THREAD_LOCAL uint32_t    g_last_hle_nid  = 0;
+extern "C" PPU_THREAD_LOCAL const char* g_last_hle_name = "";
 
 #define PS3_HLE_INFLIGHT_MAX 64
 struct alignas(64) HleInflightSlot { const char* name; };

@@ -30,24 +30,29 @@ static void ensure_qpc_init(void)
 }
 #endif
 
+static uint64_t since_first_call(uint64_t now)
+{
+    static uint64_t t0;
+    uint64_t base = __atomic_load_n(&t0, __ATOMIC_RELAXED);
+    if (__builtin_expect(!base, 0) &&
+        __atomic_compare_exchange_n(&t0, &base, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        base = now;
+    return now > base ? now - base : 0;
+}
+
 uint64_t ppu_timebase_now(void)
 {
 #ifdef _WIN32
-    static LONGLONG t0 = 0;
     ensure_qpc_init();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    if (__builtin_expect(!t0, 0)) t0 = now.QuadPart;
-    const uint64_t d = (uint64_t)(now.QuadPart - t0);
+    const uint64_t d = since_first_call((uint64_t)now.QuadPart);
     const uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
     if (__builtin_expect(q == 10000000ull, 1))
         return (d / 50ull) * 399ull + ((d % 50ull) * 399ull) / 50ull;
     return (uint64_t)(((unsigned __int128)d * PS3_TIMEBASE_FREQ) / q);
 #else
-    static uint64_t t0 = 0;
-    const uint64_t now = host_monotonic_ns();
-    if (__builtin_expect(!t0, 0)) t0 = now;
-    const uint64_t ns = now - t0;
+    const uint64_t ns = since_first_call(host_monotonic_ns());
     return (ns / 5000ull) * 399ull + ((ns % 5000ull) * 399ull) / 5000ull;
 #endif
 }
@@ -173,13 +178,11 @@ int64_t sys_time_get_current_time(ppu_context* ctx)
     uint64_t sec, nsec;
 
 #ifdef _WIN32
-    ensure_qpc_init();
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-
-    sec  = (uint64_t)(now.QuadPart / s_qpc_freq.QuadPart);
-    uint64_t remainder = (uint64_t)(now.QuadPart % s_qpc_freq.QuadPart);
-    nsec = (remainder * 1000000000ULL) / (uint64_t)s_qpc_freq.QuadPart;
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    const uint64_t t = (((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000ull;
+    sec  = t / 10000000ull;
+    nsec = (t % 10000000ull) * 100ull;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);

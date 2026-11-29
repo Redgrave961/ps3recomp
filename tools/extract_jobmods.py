@@ -17,7 +17,7 @@ Output: <outdir>/jobmod_<sha1[:12]>_e<entryOffset>.bin
 Usage:
   python tools/extract_jobmods.py --usrdir <dev_hdd0>/game/<TITLEID>/USRDIR                                   --out   <port>/spu/jobmods
 """
-import argparse, glob, hashlib, os, struct, sys, zlib
+import argparse, hashlib, os, struct, sys, zlib
 from Crypto.Cipher import AES
 
 SDAT_KEY   = bytes([0x0D,0x65,0x5E,0xF8,0xE6,0x74,0xA9,0x8A,0xB8,0x50,0x5C,0xFA,0x7D,0x01,0x29,0x33])

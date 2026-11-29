@@ -137,7 +137,6 @@ def wrap(code: bytes, *, base: int = 0, entry: int = 0,
                         0, shstrtab_off, len(shstrtab_buf))
     next_idx += 1
     if symbols:
-        symtab_idx = next_idx
         strtab_idx = next_idx + 1
         shdrs += _pack_shdr(shstr_offs[".symtab"], SHT_SYMTAB, 0,
                             0, symtab_off, len(sym_bytes),

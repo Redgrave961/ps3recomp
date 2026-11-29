@@ -622,6 +622,12 @@ int64_t sys_ppu_thread_get_join_state(ppu_context* ctx)
     return CELL_OK;
 }
 
+int ppu_thread_is_stack(uint32_t ea)
+{
+    const ppu_thread_info* m = &g_ppu_threads[0];
+    return ea - VM_STACK_BASE < VM_STACK_REGION || ea - m->stack_addr < m->stack_size;
+}
+
 uint32_t g_ppu_main_stack_addr = 0;
 uint32_t g_ppu_main_stack_size = 0;
 

@@ -1,6 +1,6 @@
 #include "cellGame.h"
+#include "host_fs.h"
 #include "../../runtime/ppu/ppu_memory.h"
-#include "ps3emu/guest_call.h"
 #include "../filesystem/ps3_vfs.h"
 #include <stdio.h>
 #include <string.h>
@@ -8,16 +8,11 @@
 #include <stdint.h>
 #include <limits.h>
 #include <errno.h>
-#include <sys/stat.h>
 
-#include "../../runtime/platform/ps3_utf8_fs.h"
 #ifndef _WIN32
 #  include <sys/types.h>
 #  include <sys/statvfs.h>
 #endif
-#define HOST_MKDIR(p) ps3_utf8_mkdir(p)
-#define HOST_STAT     ps3_utf8_stat64
-#define HOST_STAT_T   ps3_host_stat_t
 
 static char s_title_id[64]  = "BLES00000";
 static char s_title[256]    = "Unknown Title";
@@ -52,37 +47,6 @@ static u32  s_game_type = CELL_GAME_GAMETYPE_DISC;
 
 static int  s_check_is_disc = 1;
 static char s_check_dir[64] = "";
-
-static void ensure_dirs(const char* path)
-{
-    const size_t n = strlen(path) + 1;
-    char* tmp = n > 1 ? (char*)malloc(n) : NULL;
-    if (!tmp) return;
-    memcpy(tmp, path, n);
-
-    for (char* p = tmp + 1; *p; p++) {
-        if (*p == '/' || *p == '\\') {
-            char saved = *p;
-            *p = '\0';
-            HOST_MKDIR(tmp);
-            *p = saved;
-        }
-    }
-    HOST_MKDIR(tmp);
-    free(tmp);
-}
-
-static int dir_exists(const char* path)
-{
-    HOST_STAT_T st;
-    if (HOST_STAT(path, &st) != 0)
-        return 0;
-#ifdef _WIN32
-    return (st.st_mode & _S_IFDIR) != 0;
-#else
-    return S_ISDIR(st.st_mode);
-#endif
-}
 
 static s32 content_free_kb(void)
 {
@@ -197,6 +161,15 @@ static int sfo_read_string(const char* sfo_path, const char* key,
     return ret;
 }
 
+static void sfo_copy(const char* sfo_path, const char* key, char* dst, size_t cap)
+{
+    char tmp[256];
+    if (sfo_read_string(sfo_path, key, tmp, sizeof(tmp)) == 0 && tmp[0]) {
+        strncpy(dst, tmp, cap - 1);
+        dst[cap - 1] = '\0';
+    }
+}
+
 void cellGame_init_from_paramsfo(const char* sfo_path)
 {
     char tmp[256];
@@ -213,44 +186,14 @@ void cellGame_init_from_paramsfo(const char* sfo_path)
         else if (strcmp(tmp, "DG") == 0) s_game_type = CELL_GAME_GAMETYPE_DISC;
         printf("[cellGame] CATEGORY '%s' -> game type %u\n", tmp, (unsigned)s_game_type);
     }
-    if (sfo_read_string(sfo_path, "TITLE", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-        strncpy(s_title, tmp, sizeof(s_title) - 1); s_title[sizeof(s_title) - 1] = '\0';
-    }
-    if (sfo_read_string(sfo_path, "VERSION", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-        strncpy(s_version, tmp, sizeof(s_version) - 1); s_version[sizeof(s_version) - 1] = '\0';
-    }
-    if (sfo_read_string(sfo_path, "PS3_SYSTEM_VER", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-        strncpy(s_system_ver, tmp, sizeof(s_system_ver) - 1);
-        s_system_ver[sizeof(s_system_ver) - 1] = '\0';
-    }
-    if (sfo_read_string(sfo_path, "APP_VER", tmp, sizeof(tmp)) == 0 && tmp[0]) {
-        strncpy(s_app_ver, tmp, sizeof(s_app_ver) - 1); s_app_ver[sizeof(s_app_ver) - 1] = '\0';
-    }
+    sfo_copy(sfo_path, "TITLE", s_title, sizeof(s_title));
+    sfo_copy(sfo_path, "VERSION", s_version, sizeof(s_version));
+    sfo_copy(sfo_path, "PS3_SYSTEM_VER", s_system_ver, sizeof(s_system_ver));
+    sfo_copy(sfo_path, "APP_VER", s_app_ver, sizeof(s_app_ver));
 }
 
 static int  s_is_patch = 0;
 static char s_boot_path[CELL_GAME_PATH_MAX] = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
-
-static int file_exists(const char* path)
-{
-    HOST_STAT_T st;
-    if (HOST_STAT(path, &st) != 0)
-        return 0;
-#ifdef _WIN32
-    return (st.st_mode & _S_IFDIR) == 0;
-#else
-    return !S_ISDIR(st.st_mode);
-#endif
-}
-
-static void sfo_copy(const char* sfo_path, const char* key, char* dst, size_t cap)
-{
-    char tmp[256];
-    if (sfo_read_string(sfo_path, key, tmp, sizeof(tmp)) == 0 && tmp[0]) {
-        strncpy(dst, tmp, cap - 1);
-        dst[cap - 1] = '\0';
-    }
-}
 
 void cellGame_init_boot(const char* vfs_root)
 {
@@ -263,7 +206,7 @@ void cellGame_init_boot(const char* vfs_root)
     char sfo[PS3_HOST_PATH_MAX];
     size_t i;
     for (i = 0; i < n_layouts; i++) {
-        if (ps3_path_format(sfo, sizeof(sfo), layouts[i], vfs_root) && file_exists(sfo))
+        if (ps3_path_format(sfo, sizeof(sfo), layouts[i], vfs_root) && host_file_exists(sfo))
             break;
     }
     if (i < n_layouts || ps3_path_format(sfo, sizeof(sfo), layouts[0], vfs_root))
@@ -277,7 +220,7 @@ void cellGame_init_boot(const char* vfs_root)
     char patch_sfo[PS3_HOST_PATH_MAX], patch_eboot[PS3_HOST_PATH_MAX], tmp[256];
     snprintf(patch_sfo, sizeof(patch_sfo), "%s/%s/PARAM.SFO", content_root(), s_title_id);
     snprintf(patch_eboot, sizeof(patch_eboot), "%s/%s/USRDIR/EBOOT.BIN", content_root(), s_title_id);
-    if (!file_exists(patch_eboot))
+    if (!host_file_exists(patch_eboot))
         return;
     if (sfo_read_string(patch_sfo, "TITLE_ID", tmp, sizeof(tmp)) != 0 || strcmp(tmp, s_title_id) != 0)
         return;
@@ -310,11 +253,8 @@ s32 cellGameBootCheck(u32* type, u32* attributes, CellGameContentSize* size,
              "%s/%s", content_root(), s_title_id);
     snprintf(s_usrdir_path, sizeof(s_usrdir_path),
              "%s/%s/USRDIR", content_root(), s_title_id);
-
-#ifdef _WIN32
-    for (char* p = s_content_info_path; *p; p++) if (*p == '/') *p = '\\';
-    for (char* p = s_usrdir_path; *p; p++) if (*p == '/') *p = '\\';
-#endif
+    host_native_slashes(s_content_info_path);
+    host_native_slashes(s_usrdir_path);
 
     uint32_t type_ea = (uint32_t)(uintptr_t)type;
     uint32_t attr_ea = (uint32_t)(uintptr_t)attributes;
@@ -350,14 +290,12 @@ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
            s_check_is_disc ? "/dev_bdvd/PS3_GAME" : "game-data dir");
 
     if (!s_check_is_disc) {
-        ensure_dirs(s_content_info_path);
-        ensure_dirs(s_usrdir_path);
-        {
-            char gpath[CELL_GAME_PATH_MAX], vpath[PS3_HOST_PATH_MAX];
-            snprintf(gpath, sizeof gpath, "/dev_hdd0/game/%s/USRDIR", s_check_dir);
-            if (sys_fs_translate_path(gpath, vpath, (int)sizeof vpath))
-                ensure_dirs(vpath);
-        }
+        host_mkdirs(s_content_info_path);
+        host_mkdirs(s_usrdir_path);
+        char gpath[CELL_GAME_PATH_MAX], vpath[PS3_HOST_PATH_MAX];
+        snprintf(gpath, sizeof gpath, "/dev_hdd0/game/%s/USRDIR", s_check_dir);
+        if (sys_fs_translate_path(gpath, vpath, (int)sizeof vpath))
+            host_mkdirs(vpath);
     }
 
     char tmp[CELL_GAME_PATH_MAX];
@@ -399,12 +337,8 @@ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size)
         vm_write32(size_ea + 8, 0);
     }
 
-    if (type == 1)
+    if (type == CELL_GAME_GAMETYPE_DISC || (path_fits && host_dir_exists(path)))
         return CELL_OK;
-
-    if (path_fits && dir_exists(path)) {
-        return CELL_OK;
-    }
 
     if (size_ea)
         vm_write32(size_ea + 4, 0);
@@ -454,11 +388,11 @@ s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPat
     char path[PS3_HOST_PATH_MAX];
     snprintf(path, sizeof(path), "%s/%s", content_root(), create_dir);
 
-    ensure_dirs(path);
+    host_mkdirs(path);
 
     char usrdir[PS3_HOST_PATH_MAX];
     snprintf(usrdir, sizeof(usrdir), "%s/USRDIR", path);
-    ensure_dirs(usrdir);
+    host_mkdirs(usrdir);
 
     uint32_t cip_ea = (uint32_t)(uintptr_t)tmp_contentInfoPath;
     uint32_t usr_ea = (uint32_t)(uintptr_t)tmp_usrdirPath;

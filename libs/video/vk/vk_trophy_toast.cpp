@@ -4,6 +4,7 @@
 #include "../../network/sceNpTrophy.h"
 #include "../../system/cellSysutil.h"
 #include "../../codec/stb_image.h"
+#include "ps3emu/thread_name.h"
 
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace vk {
 
@@ -329,7 +331,34 @@ bool trophy_toast::create(vk_device& d, VkPipelineCache cache)
     rsx_spv_blob_free(&vs_blob);
     rsx_spv_blob_free(&fs_blob);
     VK_TRY(rf);
+    std::thread([this] { worker_main(); }).detach();
     return true;
+}
+
+void trophy_toast::worker_main()
+{
+    ps3_thread_name("trophy toast");
+    for (;;) {
+        std::optional<card_job> job;
+        {
+            std::unique_lock<std::mutex> hold(m_work_lock);
+            const auto posted = [this] { return m_job.has_value(); };
+            if (m_chime_stream) m_work_cv.wait_until(hold, m_chime_end, posted);
+            else m_work_cv.wait(hold, posted);
+            job.swap(m_job);
+        }
+        if (m_chime_stream && std::chrono::steady_clock::now() >= m_chime_end) {
+            SDL_DestroyAudioStream(m_chime_stream);
+            m_chime_stream = nullptr;
+        }
+        if (!job) continue;
+        card c;
+        render_card(job->item, job->ref_h, c);
+        c.fresh = job->fresh;
+        if (c.fresh) play_chime();
+        std::lock_guard<std::mutex> hold(m_work_lock);
+        m_done = std::move(c);
+    }
 }
 
 bool trophy_toast::ensure_pipeline(VkFormat format)
@@ -431,7 +460,7 @@ void trophy_toast::ensure_font()
     }
 }
 
-void trophy_toast::render_card(const pending_item& item, uint32_t ref_h)
+void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& out)
 {
     ensure_font();
     stbtt_fontinfo font{};
@@ -468,10 +497,11 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h)
 
     const int tex_w = card_w + shadow * 2;
     const int tex_h = card_h + shadow * 2;
-    m_tex_w = (uint32_t)tex_w;
-    m_tex_h = (uint32_t)tex_h;
-    m_built_ref_h = ref_h;
-    m_pixels.assign((size_t)tex_w * tex_h * 4u, 0);
+    out.width = (uint32_t)tex_w;
+    out.height = (uint32_t)tex_h;
+    out.ref_h = ref_h;
+    std::vector<uint8_t>& buf = out.pixels;
+    buf.assign((size_t)tex_w * tex_h * 4u, 0);
 
     const float cx = shadow + card_w * 0.5f;
     const float cy = shadow + card_h * 0.5f;
@@ -482,7 +512,7 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h)
     for (int y = 0; y < tex_h; y++) {
         const float vy = std::clamp(((float)(y - shadow) / (float)card_h), 0.f, 1.f);
         for (int x = 0; x < tex_w; x++) {
-            uint8_t* dst = &m_pixels[((size_t)y * tex_w + x) * 4];
+            uint8_t* dst = &buf[((size_t)y * tex_w + x) * 4];
             const float ds = sd_round_rect(x + 0.5f, y + 0.5f - 2.f * k, cx, cy, hx, hy, radius);
             if (ds > -1.f && ds < (float)shadow) {
                 const float t = 1.f - std::clamp(ds / (float)shadow, 0.f, 1.f);
@@ -512,15 +542,15 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h)
     int sw = 0, sh = 0, comp = 0;
     uint8_t* decoded = (!item.png.empty()) ? stbi_load_from_memory(item.png.data(), (int)item.png.size(), &sw, &sh, &comp, 4) : nullptr;
     if (decoded && sw > 0 && sh > 0) {
-        blit_icon_rounded(m_pixels, tex_w, tex_h, decoded, sw, sh, icon_x, icon_y, icon_sz, 4.f * k);
+        blit_icon_rounded(buf, tex_w, tex_h, decoded, sw, sh, icon_x, icon_y, icon_sz, 4.f * k);
         stbi_image_free(decoded);
     } else {
         for (int py = 0; py < icon_sz; py++)
             for (int px = 0; px < icon_sz; px++) {
                 const float d = sd_round_rect(px + 0.5f, py + 0.5f, icon_sz * 0.5f, icon_sz * 0.5f, icon_sz * 0.5f, icon_sz * 0.5f, 4.f * k);
-                if (d < 0.5f) blend_px(&m_pixels[((size_t)(icon_y + py) * tex_w + (icon_x + px)) * 4], 34, 38, 46, std::clamp(0.5f - d, 0.f, 1.f));
+                if (d < 0.5f) blend_px(&buf[((size_t)(icon_y + py) * tex_w + (icon_x + px)) * 4], 34, 38, 46, std::clamp(0.5f - d, 0.f, 1.f));
             }
-        draw_trophy_cup(m_pixels, tex_w, tex_h, icon_x + icon_sz / 6, icon_y + icon_sz / 6, icon_sz * 2 / 3, item.grade);
+        draw_trophy_cup(buf, tex_w, tex_h, icon_x + icon_sz / 6, icon_y + icon_sz / 6, icon_sz * 2 / 3, item.grade);
     }
 
     const int text_x = icon_x + icon_sz + text_gap;
@@ -529,15 +559,13 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h)
     const float line2_y = shadow + 36.f * k;
 
     if (has_font) {
-        draw_text(m_pixels, tex_w, tex_h, &font, head_scale, head_asc, (float)text_x, line1_y, heading, 198, 206, 218, max_text_w);
+        draw_text(buf, tex_w, tex_h, &font, head_scale, head_asc, (float)text_x, line1_y, heading, 198, 206, 218, max_text_w);
     }
-    draw_trophy_cup(m_pixels, tex_w, tex_h, text_x, (int)std::lround(line2_y + 1.f * k), cup_sz, item.grade);
+    draw_trophy_cup(buf, tex_w, tex_h, text_x, (int)std::lround(line2_y + 1.f * k), cup_sz, item.grade);
     if (has_font) {
-        draw_text(m_pixels, tex_w, tex_h, &font, title_scale, title_asc, (float)(text_x + cup_sz + cup_gap), line2_y,
+        draw_text(buf, tex_w, tex_h, &font, title_scale, title_asc, (float)(text_x + cup_sz + cup_gap), line2_y,
                   item.name.c_str(), 255, 255, 255, std::max(24.f, max_text_w - cup_sz - cup_gap));
     }
-
-    m_needs_upload = true;
 }
 
 void trophy_toast::retire_current()
@@ -645,7 +673,6 @@ void trophy_toast::upload_card(VkCommandBuffer cmd)
 
 void trophy_toast::play_chime()
 {
-    poll_chime();
     if (!SDL_WasInit(SDL_INIT_AUDIO)) {
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
     }
@@ -681,22 +708,13 @@ void trophy_toast::play_chime()
     SDL_PutAudioStreamData(m_chime_stream, pcm.data(), (int)(pcm.size() * sizeof(float)));
     SDL_FlushAudioStream(m_chime_stream);
     SDL_ResumeAudioStreamDevice(m_chime_stream);
-    m_chime_end_ns = toast_now_ns() + 900000000ull;
-}
-
-void trophy_toast::poll_chime()
-{
-    if (m_chime_stream && toast_now_ns() >= m_chime_end_ns) {
-        SDL_DestroyAudioStream(m_chime_stream);
-        m_chime_stream = nullptr;
-    }
+    m_chime_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
 }
 
 bool trophy_toast::record(VkCommandBuffer cmd, VkImage target, VkImageView target_view, VkExtent2D extent, VkFormat format)
 {
     if (!m_d || m_disabled || !target_view || extent.width < 320u || extent.height < 180u) return false;
     if (!m_retired.empty()) gc_retired();
-    if (m_chime_stream) poll_chime();
 
     ps3_trophy_toast_event ev{};
     while (ps3_trophy_poll_toast(&ev)) {
@@ -723,15 +741,34 @@ bool trophy_toast::record(VkCommandBuffer cmd, VkImage target, VkImageView targe
         }
     }
     const uint32_t ref_h = std::min(extent.height, extent.width * 9u / 16u);
-    if (!m_active) {
-        if (m_queue.empty()) return false;
-        render_card(m_queue.front(), ref_h);
-        m_start_ns = toast_now_ns();
-        m_active = true;
-        play_chime();
-    } else if (m_built_ref_h != ref_h && !m_queue.empty()) {
-        render_card(m_queue.front(), ref_h);
+    if (!m_busy && !m_queue.empty() && (!m_active || m_built_ref_h != ref_h)) {
+        {
+            std::lock_guard<std::mutex> hold(m_work_lock);
+            m_job = card_job{ m_queue.front(), ref_h, !m_active };
+        }
+        m_busy = true;
+        m_work_cv.notify_one();
     }
+    if (m_busy) {
+        std::optional<card> done;
+        {
+            std::lock_guard<std::mutex> hold(m_work_lock);
+            done.swap(m_done);
+        }
+        if (done) {
+            m_busy = false;
+            m_pixels = std::move(done->pixels);
+            m_tex_w = done->width;
+            m_tex_h = done->height;
+            m_built_ref_h = done->ref_h;
+            m_needs_upload = true;
+            if (done->fresh) {
+                m_start_ns = toast_now_ns();
+                m_active = true;
+            }
+        }
+    }
+    if (!m_active) return false;
 
     if (m_needs_upload) upload_card(cmd);
     if (!m_view || !ensure_pipeline(format)) return false;

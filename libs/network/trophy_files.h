@@ -21,7 +21,6 @@ typedef struct trophy_def {
 } trophy_def;
 
 typedef struct trophy_set {
-    char       comm_id[16];
     char       title[128];
     char       title_detail[1024];
     int        n;
@@ -45,10 +44,8 @@ int   trp_open(const char* path, trp_index* out);
 const trp_entry* trp_find_entry(const trp_index* t, const char* name);
 char* trp_read_entry_data(const trp_index* t, const char* name, size_t* size);
 
-int trophy_sfm_parse(const char* xml, trophy_set* into);
-int trophy_set_load(trophy_set* s, const trp_index* t, const char* lang_file);
+void trophy_set_load(trophy_set* s, const trp_index* t, const char* lang_file);
 const trophy_def* trophy_set_find(const trophy_set* s, int id);
-void trophy_lang_file(int ps3_lang, char* out, size_t n);
 
 #ifdef __cplusplus
 }

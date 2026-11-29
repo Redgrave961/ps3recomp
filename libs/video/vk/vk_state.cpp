@@ -91,15 +91,6 @@ bool blend_enabled(const frontend& f, uint32_t k)
     return k == 0 ? f.r(rsx::M_BLEND_ENABLE) != 0 : ((f.r(rsx::M_BLEND_ENABLE_MRT) >> k) & 1u) != 0;
 }
 
-VkPolygonMode polygon_mode(uint32_t v)
-{
-    switch (v) {
-    case 0x1B00u: return VK_POLYGON_MODE_POINT;
-    case 0x1B01u: return VK_POLYGON_MODE_LINE;
-    default: return VK_POLYGON_MODE_FILL;
-    }
-}
-
 float half_to_float(uint16_t h)
 {
     const uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
@@ -172,9 +163,8 @@ void set_dynamic_state(VkCommandBuffer cmd, const frontend& f, const vk_device& 
     const float width = ((float)(lw >> 3) + (float)(lw & 7u) / 8.f) * iso;
     s.line_width = d.features.features.wideLines ? std::clamp(width, d.props.limits.lineWidthRange[0], d.props.limits.lineWidthRange[1]) : 1.f;
 
-    const uint32_t cls = topology_class(prim);
-    const uint32_t bias_reg = cls == 0 ? rsx::M_POLY_OFFSET_POINT : cls == 1 ? rsx::M_POLY_OFFSET_LINE : rsx::M_POLY_OFFSET_FILL;
-    const bool game_bias = t.depth && f.r(bias_reg) != 0;
+    const uint32_t bias_reg = polygon_offset_register(prim, f.r(rsx::M_FRONT_POLYGON_MODE));
+    const bool game_bias = t.depth && bias_reg && f.r(bias_reg) != 0;
     constexpr float k_shadow_slope_bias = 2.5f;
     s.bias_enable = game_bias || t.shadow_map;
     if (s.bias_enable) {

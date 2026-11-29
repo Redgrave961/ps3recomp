@@ -100,12 +100,11 @@ library — which is the first check on whether the input is what you think.
 
 ## elf_parser.py
 
-**Size:** ~31 KB
 **Purpose:** Parse PS3 ELF, SELF, and PRX binary files
 
 ### What It Does
 
-1. **SELF decryption** — handles the Sony SELF container format (if keys are provided)
+1. **SELF container** — reads the SCE header and the ELF inside an unencrypted SELF (decryption is `unfself.py`'s job)
 2. **ELF header parsing** — reads the ELF64 header, program headers, and section headers
 3. **Segment extraction** — identifies `.text` (code), `.data`, `.rodata`, `.bss` segments
 4. **Import/export table parsing** — extracts NID tables from PRX-style import/export stubs
@@ -158,7 +157,6 @@ conventional files to redirect each report into.
 
 ## ppu_disasm.py
 
-**Size:** ~34 KB
 **Purpose:** Disassemble PowerPC 64-bit machine code with PS3-specific extensions
 
 ### Instruction Set Coverage
@@ -184,17 +182,17 @@ conventional files to redirect each report into.
 ### Usage
 
 ```bash
-# Disassemble an ELF
-python tools/ppu_disasm.py path/to/EBOOT.ELF --output disasm/
+# Disassemble an ELF (listing on stdout)
+python tools/ppu_disasm.py path/to/EBOOT.ELF > disasm.txt
 
-# Disassemble a specific address range
-python tools/ppu_disasm.py path/to/EBOOT.ELF --start 0x10000 --end 0x20000
+# Disassemble 0x10000 bytes starting at a virtual address
+python tools/ppu_disasm.py path/to/EBOOT.ELF --va 0x10000 --length 0x10000
 
-# Generate annotated listing
-python tools/ppu_disasm.py path/to/EBOOT.ELF --annotate --output disasm/
+# List detected function boundaries
+python tools/ppu_disasm.py path/to/EBOOT.ELF --functions
 
-# Output raw instruction list (for machine processing)
-python tools/ppu_disasm.py path/to/EBOOT.ELF --format json --output disasm/
+# Output JSON instead of text (for machine processing)
+python tools/ppu_disasm.py path/to/EBOOT.ELF --json > disasm.json
 ```
 
 ### Output Format
@@ -220,7 +218,6 @@ The disassembler performs basic block analysis:
 
 ## ppu_lifter.py
 
-**Size:** ~30 KB
 **Purpose:** Translate disassembled PowerPC instructions into C source code
 
 ### Translation Strategy
@@ -340,9 +337,9 @@ for (int i = 0; i < 4; i++)
 The lifter handles several control flow patterns:
 
 1. **Direct branches** → `goto label;` within the function
-2. **Direct calls** (`bl`) → `recomp_func_ADDR(ctx);`
+2. **Direct calls** (`bl`) → `func_ADDR(ctx);`
 3. **Conditional branches** → `if (cr_field & condition) goto label;`
-4. **Indirect calls** (`bctrl`) → `recomp_dispatch(ctx, ctr);` (runtime dispatch)
+4. **Indirect calls** (`bctrl`) → `ps3_indirect_call(ctx);` (runtime dispatch)
 5. **Switch tables** → `switch (index) { case 0: goto label0; ... }`
 6. **Return** (`blr`) → `return;` with register writeback
 
@@ -400,7 +397,6 @@ if (g_port_skip_wait) { /* nop */; } else { if (...) goto loc_00123464; }  /* in
 
 ## spu_disasm.py
 
-**Size:** ~18 KB
 **Purpose:** Disassemble SPU (Synergistic Processing Unit) machine code
 
 ### SPU ISA
@@ -432,11 +428,12 @@ The SPU has its own instruction set, completely different from PowerPC:
 ### Usage
 
 ```bash
-# Disassemble SPU ELF segment
-python tools/spu_disasm.py spu_program.elf --output spu_disasm/
+# Disassemble a raw SPU binary (listing on stdout)
+python tools/spu_disasm.py spu_code.bin > spu_disasm.txt
 
-# Disassemble raw SPU binary
-python tools/spu_disasm.py spu_code.bin --raw --base 0x0 --output spu_disasm/
+# The input is not parsed as an ELF: skip to the code with --offset and give
+# its local-store address with --base
+python tools/spu_disasm.py spu_program.elf --offset 0x100 --base 0x0 --json > spu_disasm.json
 ```
 
 ---
@@ -447,7 +444,7 @@ python tools/spu_disasm.py spu_code.bin --raw --base 0x0 --output spu_disasm/
 
 ### Detection Methods
 
-1. **Symbol table** — if the ELF has symbols, each `STT_FUNC` entry defines a function
+1. **`.opd` descriptors** — each code address in `.opd` is a function start (`--no-opd` skips this; `--seed-json` adds starts from a Ghidra/IDA `functions.json`)
 2. **`blr` return instructions** — mark function endings
 3. **`bl` call targets** — the target of a branch-and-link is a function entry
 4. **Prologue patterns** — detect common function prologues:
@@ -467,31 +464,28 @@ python tools/find_functions.py path/to/EBOOT.ELF --output functions.json
 
 ### Output Format
 
+`--output` writes the list `ppu_lifter --functions` reads:
+
 ```json
 [
-    {
-        "address": "0x00010000",
-        "end": "0x00010120",
-        "size": 288,
-        "name": "main",
-        "source": "symbol_table",
-        "calls": ["0x00010200", "0x00010400"],
-        "called_by": []
-    },
+    {"start": "0x00010000", "end": "0x00010120"},
     ...
 ]
 ```
+
+`--json` prints the full report instead (`start`, `end`, `size`,
+`stack_size`, prologue/epilogue/leaf flags, `calls`, `num_callers`; with
+`--call-graph`, the edge list).
 
 ---
 
 ## nid_database.py
 
-**Size:** ~22 KB
 **Purpose:** NID lookup, computation, and database management
 
 ### Features
 
-- **2000+ NID-to-name mappings** from RPCS3 and Sony SDK
+- **About 940 NID-to-name mappings** from RPCS3 and Sony SDK
 - **Forward lookup**: name → NID (SHA-1 computation)
 - **Reverse lookup**: NID → name (database search)
 - **Module classification**: which module owns each NID
@@ -502,40 +496,32 @@ python tools/find_functions.py path/to/EBOOT.ELF --output functions.json
 ```bash
 # Look up a single NID
 python tools/nid_database.py --lookup 0x718BF5F8
-# → cellFsOpen (module: cellFs)
+# → 0x718BF5F8 -> cellFs::cellFsOpen
 
 # Compute NID from function name
 python tools/nid_database.py --compute cellFsOpen
-# → 0x718BF5F8
+# → cellFsOpen -> 0x718BF5F8
 
 # List all NIDs for a module
-python tools/nid_database.py --module cellFs
+python tools/nid_database.py --dump-module cellFs
 
-# Resolve all imports from an ELF analysis
-python tools/nid_database.py --resolve analysis/imports.json --output resolved.json
-
-# Search for NIDs matching a pattern
-python tools/nid_database.py --search "cellFs*"
+# Resolve NIDs listed in a file (one hex NID per line)
+python tools/nid_database.py --batch nids.txt --json > resolved.json
 
 # Export the full database
-python tools/nid_database.py --export-all --format json > nid_db.json
+python tools/nid_database.py --save nid_db.json
 ```
 
 ### Database Format
 
-The NID database is stored as a JSON file with entries organized by module:
+The built-in table lives in `nid_database.py` (plus `tools/nid_from_protos.json`); `--save` writes it, and
+`--load` reads extra entries, as JSON organized by module:
 
 ```json
 {
     "cellFs": {
-        "0x718BF5F8": "cellFsOpen",
-        "0x4D5FF8E2": "cellFsRead",
-        "0x6D3BB15B": "cellFsWrite",
-        "0x8ACAC8B6": "cellFsClose"
-    },
-    "cellPad": {
-        "0x8B72CDA1": "cellPadInit",
-        "0xBE5BE3BA": "cellPadGetData"
+        "cellFsOpen": "0x718BF5F8",
+        "cellFsClose": "0x2CB51F0D"
     }
 }
 ```
@@ -551,97 +537,94 @@ The NID database is stored as a JSON file with entries organized by module:
 1. **Import analysis** — which modules a PRX imports from
 2. **Export analysis** — which functions/variables a PRX exports
 3. **Dependency graph** — build a directed graph of module dependencies
-4. **Load order** — determine the correct order to load modules (topological sort)
-5. **Coverage report** — show which imports have HLE implementations
+4. **Required stubs** — the imports that no analysed module exports
 
 ### Usage
 
 ```bash
-# Analyze a single PRX
-python tools/prx_analyzer.py path/to/module.prx --info
+# Full report for one or more PRX files
+python tools/prx_analyzer.py path/to/module.prx
 
-# Build dependency graph for a game's modules
-python tools/prx_analyzer.py game/modules/ --graph --output deps.dot
+# Only the dependency graph between a set of modules
+python tools/prx_analyzer.py modules/*.sprx --graph
 
-# Show import coverage against ps3recomp HLE
-python tools/prx_analyzer.py game/EBOOT.ELF --coverage
+# Only the imports that need HLE stubs
+python tools/prx_analyzer.py modules/*.sprx --stubs
+
+# Full report as JSON (input for generate_stubs.py --from-analysis)
+python tools/prx_analyzer.py modules/*.sprx --json > analysis.json
 ```
 
 ### Output Example
 
 ```
-Module: EBOOT.ELF
-  Imports from cellFs: 12 functions (12/12 implemented = 100%)
-  Imports from cellPad: 5 functions (5/5 implemented = 100%)
-  Imports from cellGcmSys: 27 functions (27/27 implemented = 100%)
-  ---
-  Total: 139/140 imports resolved (99.3%)
-  Missing: 1 function from cellFoo (NID 0xABCDEF01)
+=== PRX Dependency Analysis ===
+Modules analysed: 1
+Total imported NIDs: 140
+Unresolved NIDs: 1
+
+--- cellFoo (module.prx) ---
+  Imports:
+    Module: cellFs  (12 NIDs)
+      0x718BF5F8  cellFsOpen
+...
+=== Required HLE Stubs ===
+  [cellFs]  (12 functions)
+    0x718BF5F8  cellFsOpen
 ```
 
 ---
 
 ## generate_stubs.py
 
-**Purpose:** Auto-generate HLE stub implementations from RPCS3's module source code
+**Purpose:** Auto-generate placeholder HLE stubs from the NID database
 
 ### What It Does
 
-1. Reads RPCS3's C++ HLE module files (e.g., `rpcs3/Emu/Cell/Modules/cellFs.cpp`)
-2. Extracts function signatures, NID registrations, and error code patterns
-3. Generates standalone C stubs compatible with ps3recomp's module framework
-4. Produces a header file with all function declarations
+1. Takes the modules and NIDs from `nid_database.py` (all modules, `--modules`
+   for a subset, or the `required_stubs` of a `prx_analyzer.py --json` report
+   with `--from-analysis`)
+2. Writes `<module>_stubs.h` / `<module>_stubs.c` per module: one
+   `<name>_stub(ppu_context*)` per NID that logs `UNIMPLEMENTED` and returns
+   `CELL_OK`, plus a `{nid, func, name}` table
+3. Writes `hle_stubs_all.h`, which includes every generated header
 
 ### Usage
 
 ```bash
-# Generate stubs from an RPCS3 module file
-python tools/generate_stubs.py \
-    --input rpcs3/Emu/Cell/Modules/cellPad.cpp \
-    --output libs/input/cellPad.c
+# Stubs for chosen modules
+python tools/generate_stubs.py --modules cellFs cellPad --output stubs/
 
-# Generate stubs for all modules in a directory
-python tools/generate_stubs.py \
-    --input-dir rpcs3/Emu/Cell/Modules/ \
-    --output-dir libs/
+# Stubs for exactly what a set of PRX files imports
+python tools/generate_stubs.py --from-analysis analysis.json --output stubs/
 
-# Generate only the header
-python tools/generate_stubs.py \
-    --input rpcs3/Emu/Cell/Modules/cellPad.cpp \
-    --header-only \
-    --output libs/input/cellPad.h
+# List the modules the NID database knows
+python tools/generate_stubs.py --list-modules
 ```
 
 ### Output Structure
 
-For each module, the generator produces:
-
-**Header (`.h`):**
+**Header (`cellFs_stubs.h`):**
 ```c
-#ifndef CELLFS_H
-#define CELLFS_H
+/* NID 0x718BF5F8 */ int32_t cellFsOpen_stub(ppu_context* ctx);
 
-#include "ps3emu/ps3types.h"
-#include "ps3emu/error_codes.h"
-
-int32_t cellFsOpen(/* params */);
-int32_t cellFsRead(/* params */);
-// ...
-
-#endif
+typedef struct { uint32_t nid; void* func; const char* name; } nid_entry_cellFs;
+extern const nid_entry_cellFs cellFs_nid_table[];
+extern const int cellFs_nid_table_size;
 ```
 
-**Implementation (`.c`):**
+**Implementation (`cellFs_stubs.c`):**
 ```c
-#include "cellFs.h"
-
-int32_t cellFsOpen(/* params */)
-{
-    // TODO: implement
+/* NID 0x718BF5F8 */
+int32_t cellFsOpen_stub(ppu_context* ctx) {
+    (void)ctx;
+    fprintf(stderr, "UNIMPLEMENTED: cellFs::cellFsOpen\n");
     return CELL_OK;
 }
 
-// ...
+const nid_entry_cellFs cellFs_nid_table[] = {
+    { 0x718BF5F8u, (void*)cellFsOpen_stub, "cellFsOpen" },
+};
 ```
 
 ---
@@ -703,4 +686,4 @@ python -m pip install -r requirements.txt
 
 ### Python Version
 
-Python 3.10+ required (CI uses 3.12); some tools use `X | None` annotations that are evaluated at import time.
+Python 3.10+ required; some tools use `X | None` annotations that are evaluated at import time.

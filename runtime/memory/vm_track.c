@@ -70,7 +70,8 @@ static LONG CALLBACK commit_fault(EXCEPTION_POINTERS* e)
 {
     const EXCEPTION_RECORD* r = e->ExceptionRecord;
     uint32_t page, end;
-    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2 || !host_pages((const void*)r->ExceptionInformation[1], 1, &page, &end))
+    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2 || r->ExceptionInformation[0] > 1 ||
+        !host_pages((const void*)r->ExceptionInformation[1], 1, &page, &end))
         return EXCEPTION_CONTINUE_SEARCH;
     LONG out = EXCEPTION_CONTINUE_SEARCH;
     AcquireSRWLockExclusive(&s_lock);

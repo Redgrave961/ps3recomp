@@ -61,6 +61,15 @@ uint64_t texture_key(const rsx::texture_desc& d, u32 ea)
     return h;
 }
 
+VkBool32 srgb_format(VkFormat f)
+{
+    switch (f) {
+    case VK_FORMAT_R8_SRGB: case VK_FORMAT_R8G8_SRGB: case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: case VK_FORMAT_BC2_SRGB_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK: return VK_TRUE;
+    default: return VK_FALSE;
+    }
+}
+
 uint64_t swizzle_key(VkImageViewType type, VkFormat format, VkImageAspectFlags aspect, const VkComponentMapping& s)
 {
     return ((uint64_t)type << 56) ^ ((uint64_t)format << 24) ^ ((uint64_t)aspect << 20) ^ ((uint64_t)s.r << 12) ^ ((uint64_t)s.g << 8) ^
@@ -166,7 +175,8 @@ VkImageView renderer::view_for(image& img, VkImageViewType type, VkFormat format
     return view;
 }
 
-VkSampler renderer::sampler_for(const VkSamplerCreateInfo& info, const VkSamplerCustomBorderColorCreateInfoEXT* border, bool allow_lod_bias)
+VkSampler renderer::sampler_for(const VkSamplerCreateInfo& info, const VkSamplerCustomBorderColorCreateInfoEXT* border,
+                                const VkSamplerBorderColorComponentMappingCreateInfoEXT* mapping, bool allow_lod_bias)
 {
     VkSamplerCreateInfo ci = info;
     if (!m_d->caps.mirror_clamp_to_edge) {
@@ -192,28 +202,7 @@ VkSampler renderer::sampler_for(const VkSamplerCreateInfo& info, const VkSampler
         ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     }
 
-    auto hash_sampler = [](const VkSamplerCreateInfo& s, const VkSamplerCustomBorderColorCreateInfoEXT* bc) {
-        uint64_t h = 0;
-        h = mix(h, (uint64_t)s.magFilter | ((uint64_t)s.minFilter << 4) | ((uint64_t)s.mipmapMode << 8) |
-                       ((uint64_t)s.addressModeU << 12) | ((uint64_t)s.addressModeV << 16) | ((uint64_t)s.addressModeW << 20) |
-                       ((uint64_t)s.anisotropyEnable << 24) | ((uint64_t)s.compareEnable << 25) | ((uint64_t)s.compareOp << 26) |
-                       ((uint64_t)s.borderColor << 32) | ((uint64_t)s.unnormalizedCoordinates << 40));
-        uint32_t f[4];
-        std::memcpy(&f[0], &s.mipLodBias, 4);
-        std::memcpy(&f[1], &s.maxAnisotropy, 4);
-        std::memcpy(&f[2], &s.minLod, 4);
-        std::memcpy(&f[3], &s.maxLod, 4);
-        h = mix(h, ((uint64_t)f[0] << 32) | f[1]);
-        h = mix(h, ((uint64_t)f[2] << 32) | f[3]);
-        if (bc) {
-            uint64_t b[2];
-            std::memcpy(b, bc->customBorderColor.uint32, 16);
-            h = mix(mix(mix(h, b[0]), b[1]), (uint64_t)bc->format);
-        }
-        return h;
-    };
-
-    const uint64_t h = hash_sampler(ci, border);
+    const uint64_t h = rsx::sampler_key(ci, border, mapping);
     if (const VkSampler* found = m_samplers.find(h)) return *found;
 
     const VkSampler fallback = ci.compareEnable ? m_dummy_shadow_sampler : m_dummy_sampler;
@@ -223,19 +212,27 @@ VkSampler renderer::sampler_for(const VkSamplerCreateInfo& info, const VkSampler
         border = nullptr;
         if (ci.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT || ci.borderColor == VK_BORDER_COLOR_INT_CUSTOM_EXT)
             ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-        const uint64_t fh = hash_sampler(ci, nullptr);
+        const uint64_t fh = rsx::sampler_key(ci, nullptr, mapping);
         if (const VkSampler* found = m_samplers.find(fh)) return *found;
         return fallback;
     }
 
-    ci.pNext = border;
+    VkSamplerBorderColorComponentMappingCreateInfoEXT chained{};
+    if (mapping) {
+        chained = *mapping;
+        chained.pNext = border;
+        ci.pNext = &chained;
+    } else {
+        ci.pNext = border;
+    }
     VkSampler s = VK_NULL_HANDLE;
     if (vkCreateSampler(m_d->dev, &ci, nullptr, &s) != VK_SUCCESS || !s) {
         if (border) {
             border = nullptr;
-            ci.pNext = nullptr;
+            chained.pNext = nullptr;
+            ci.pNext = mapping ? &chained : nullptr;
             ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-            const uint64_t fh = hash_sampler(ci, nullptr);
+            const uint64_t fh = rsx::sampler_key(ci, nullptr, mapping);
             if (const VkSampler* found = m_samplers.find(fh)) return *found;
             if (vkCreateSampler(m_d->dev, &ci, nullptr, &s) == VK_SUCCESS && s) {
                 m_samplers[fh] = s;
@@ -254,8 +251,9 @@ VkSampler renderer::sampler_for(const VkSamplerCreateInfo& info, const VkSampler
 void renderer::describe_units(u32 first, u32 last)
 {
     const VkPhysicalDeviceLimits& lim = m_d->props.limits;
-    const rsx::texture_support support{ lim.maxImageDimension2D, lim.maxImageDimension3D, lim.maxImageDimensionCube, m_d->caps.r8_srgb,
-                                        m_d->caps.r8g8_srgb };
+    const vk_caps& caps = m_d->caps;
+    const rsx::texture_support support{ lim.maxImageDimension2D, lim.maxImageDimension3D, lim.maxImageDimensionCube, caps.r8_srgb,
+                                        caps.r8g8_srgb, caps.bgra8_snorm, caps.r16g16_snorm };
     for (u32 u = first; u < last; u++) {
         unit_binding& b = m_units[u];
         const rsx::texture_regs g = unit_regs(u);
@@ -307,6 +305,7 @@ rsx::texture_regs renderer::unit_regs(u32 u) const
 image* renderer::depth_as_color(surface& s)
 {
     image& dst = s.as_color;
+    s.aux_used = m_flips;
     const bool d16 = s.bpp == 2;
     if (d16 && !m_d->caps.r16_uint_storage) return nullptr;
     const VkFormat packed = d16 ? VK_FORMAT_R16_UINT : VK_FORMAT_R32_UINT;
@@ -333,21 +332,50 @@ image* renderer::depth_as_color(surface& s)
     return &dst;
 }
 
-bool renderer::supports_linear_blit(VkFormat format)
+VkFormatFeatureFlags renderer::format_features(VkFormat format)
 {
-    if (const bool* cached = m_linear_blit_ok.find(format)) return *cached;
+    if (const VkFormatFeatureFlags* cached = m_format_features.find(format)) return *cached;
     VkFormatProperties fp{};
     vkGetPhysicalDeviceFormatProperties(m_d->gpu, format, &fp);
+    m_format_features[format] = fp.optimalTilingFeatures;
+    return fp.optimalTilingFeatures;
+}
+
+bool renderer::supports_linear_blit(VkFormat format)
+{
     constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
                                           VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    const bool ok = (fp.optimalTilingFeatures & need) == need;
-    m_linear_blit_ok[format] = ok;
-    return ok;
+    return (format_features(format) & need) == need;
+}
+
+bool renderer::blittable(VkFormat src, VkFormat dst, bool linear)
+{
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | (linear ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT : 0u);
+    return (format_features(src) & need) == need && (format_features(dst) & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+}
+
+bool renderer::image_supported(const VkImageCreateInfo& ii)
+{
+    const image_query key{ (u32)ii.format, (u32)ii.imageType, (u32)ii.tiling, ii.usage, ii.flags };
+    const VkImageFormatProperties* caps = m_image_caps.find(key);
+    if (!caps) {
+        VkImageFormatProperties p{};
+        if (vkGetPhysicalDeviceImageFormatProperties(m_d->gpu, ii.format, ii.imageType, ii.tiling, ii.usage, ii.flags, &p) != VK_SUCCESS) {
+            p = {};
+            std::fprintf(stderr, "[vk] image format %d type %d usage 0x%X flags 0x%X is not supported\n", (int)ii.format, (int)ii.imageType,
+                         ii.usage, ii.flags);
+        }
+        caps = &(m_image_caps[key] = p);
+    }
+    return ii.extent.width <= caps->maxExtent.width && ii.extent.height <= caps->maxExtent.height &&
+           ii.extent.depth <= caps->maxExtent.depth && ii.mipLevels <= caps->maxMipLevels && ii.arrayLayers <= caps->maxArrayLayers &&
+           (caps->sampleCounts & ii.samples);
 }
 
 image* renderer::native_image(surface& s, image& source)
 {
     image& low = s.native;
+    s.aux_used = m_flips;
     const u32 w = s.width * s.aa_u, h = s.height * s.aa_v;
     if (low.width != w || low.height != h || low.format != s.img.format) {
         discard(low);
@@ -381,6 +409,7 @@ image* renderer::native_image(surface& s, image& source)
         s.native_version = s.version;
         return &low;
     }
+    m_box_flip = m_flips;
     if (m_box.width < w || m_box.height < h) {
         const u32 bw = std::max(m_box.width, w), bh = std::max(m_box.height, h);
         discard(m_box);
@@ -438,6 +467,7 @@ bool renderer::resolve_texture(u32 unit, bool vertex, VkDescriptorImageInfo& out
                 if (m_fb.color[k] == cs) bound = true;
             const u64 ver = cs->depth ? cs->depth_version : cs->version;
             if (!bound && cs->state == SURFACE_VALID && cached.surf_version == ver && cached.fb_scale == m_fb.scale && readable(*cached.surf_img, read_stage)) {
+                if (cached.surf_img != &cs->img) cs->aux_used = m_flips;
                 path = "surface";
                 out = cached.info;
                 state = cached.state;
@@ -472,12 +502,22 @@ bool renderer::resolve_texture(u32 unit, bool vertex, VkDescriptorImageInfo& out
         if (b.sampler && (b.sampler_format == VK_FORMAT_UNDEFINED || b.sampler_format == view)) return b.sampler;
         VkSamplerCustomBorderColorCreateInfoEXT border{ VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT };
         VkSamplerCreateInfo si{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-        rsx::texture_sampler(b.regs, vertex, d, m_d->props.limits.maxSamplerAnisotropy, si, border);
+        rsx::texture_sampler(b.regs, vertex, d, m_d->props.limits.maxSamplerAnisotropy, m_d->caps.border_color_swizzle, si, border);
         const bool custom = si.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT || si.borderColor == VK_BORDER_COLOR_INT_CUSTOM_EXT;
-        const bool formatted = custom && m_d->caps.custom_border_color && !m_d->caps.custom_border_without_format;
+        const bool formatted = custom && (!m_d->caps.custom_border_without_format || view == VK_FORMAT_B4G4R4A4_UNORM_PACK16);
         border.format = formatted ? view : VK_FORMAT_UNDEFINED;
-        b.sampler = sampler_for(si, custom ? &border : nullptr, !vertex);
-        b.sampler_format = border.format;
+        const bool clamped = si.addressModeU == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER || si.addressModeV == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER ||
+                             si.addressModeW == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        const VkComponentMapping& sw = d.swizzle;
+        const bool mapped = clamped && m_d->caps.border_color_swizzle &&
+                            !((sw.r == VK_COMPONENT_SWIZZLE_IDENTITY || sw.r == VK_COMPONENT_SWIZZLE_R) &&
+                              (sw.g == VK_COMPONENT_SWIZZLE_IDENTITY || sw.g == VK_COMPONENT_SWIZZLE_G) &&
+                              (sw.b == VK_COMPONENT_SWIZZLE_IDENTITY || sw.b == VK_COMPONENT_SWIZZLE_B) &&
+                              (sw.a == VK_COMPONENT_SWIZZLE_IDENTITY || sw.a == VK_COMPONENT_SWIZZLE_A));
+        const VkSamplerBorderColorComponentMappingCreateInfoEXT mapping{ VK_STRUCTURE_TYPE_SAMPLER_BORDER_COLOR_COMPONENT_MAPPING_CREATE_INFO_EXT,
+                                                                         nullptr, sw, srgb_format(view) };
+        b.sampler = sampler_for(si, custom ? &border : nullptr, mapped ? &mapping : nullptr, !vertex);
+        b.sampler_format = formatted || mapped ? view : VK_FORMAT_UNDEFINED;
         return b.sampler;
     };
 
@@ -541,6 +581,7 @@ bool renderer::resolve_texture(u32 unit, bool vertex, VkDescriptorImageInfo& out
         image* source = &s->img;
         if (bound) {
             image& snap = s->snapshot;
+            s->aux_used = m_flips;
             path = "dummy: snapshot creation failed";
             if (snap.width != s->img.width || snap.height != s->img.height || snap.format != s->img.format) {
                 discard(snap);
@@ -567,9 +608,14 @@ bool renderer::resolve_texture(u32 unit, bool vertex, VkDescriptorImageInfo& out
             source = &snap;
         }
         if (!s->depth && (s->scale.x > m_fb.scale.x || s->scale.y > m_fb.scale.y)) {
-            path = "dummy: rescale creation failed";
-            source = native_image(*s, *source);
-            if (!source) return false;
+            VkSamplerCreateInfo si;
+            VkSamplerCustomBorderColorCreateInfoEXT border;
+            rsx::texture_sampler(b.regs, vertex, d, 1.f, false, si, border);
+            if (si.minFilter == VK_FILTER_LINEAR || si.unnormalizedCoordinates) {
+                path = "dummy: rescale creation failed";
+                source = native_image(*s, *source);
+                if (!source) return false;
+            }
         }
         if (!readable(*source, read_stage)) end_rendering();
         barrier(c, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -617,6 +663,7 @@ bool renderer::resolve_texture(u32 unit, bool vertex, VkDescriptorImageInfo& out
         ii.arrayLayers = std::max(d.layers, 1u);
         ii.samples = VK_SAMPLE_COUNT_1_BIT;
         ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (!image_supported(ii)) return false;
         VmaAllocationCreateInfo ai{};
         ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         if (vmaCreateImage(m_d->vma, &ii, &ai, &e->img.handle, &e->img.mem, nullptr) != VK_SUCCESS) return false;

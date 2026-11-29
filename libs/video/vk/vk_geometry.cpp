@@ -1,4 +1,5 @@
 #include "vk_geometry.h"
+#include "rsx_frontend.h"
 
 #include <algorithm>
 #include <cstring>
@@ -114,10 +115,19 @@ index_result convert(uint32_t prim, const index_format& f, const uint8_t* src, u
         n = count;
         if (prim == PRIM_LINE_LOOP && count) dst[n++] = load_be<S>(src);
     } else if (!f.sentinel) {
+        const uint32_t size = prim == PRIM_POINTS ? 1u : prim == PRIM_LINES ? 2u : 3u;
+        uint32_t k = 0;
         for (uint32_t i = 0; i < count; i++) {
             const S v = load_be<S>(src + (size_t)i * sizeof(S));
-            if (v != ri) dst[n++] = track(v);
+            if (v == ri) {
+                n -= k;
+                k = 0;
+                continue;
+            }
+            dst[n++] = track(v);
+            k = k + 1u == size ? 0u : k + 1u;
         }
+        n -= k;
     } else if (prim == PRIM_LINE_LOOP) {
         D head = 0;
         bool open = false;
@@ -227,6 +237,25 @@ uint32_t topology_class(uint32_t prim)
     case PRIM_POINTS: return 0;
     case PRIM_LINES: case PRIM_LINE_LOOP: case PRIM_LINE_STRIP: return 1;
     default: return 2;
+    }
+}
+
+VkPolygonMode polygon_mode(uint32_t rsx_mode)
+{
+    switch (rsx_mode) {
+    case 0x1B00u: return VK_POLYGON_MODE_POINT;
+    case 0x1B01u: return VK_POLYGON_MODE_LINE;
+    default: return VK_POLYGON_MODE_FILL;
+    }
+}
+
+uint32_t polygon_offset_register(uint32_t prim, uint32_t rsx_mode)
+{
+    if (topology_class(prim) != 2) return 0;
+    switch (polygon_mode(rsx_mode)) {
+    case VK_POLYGON_MODE_POINT: return rsx::M_POLY_OFFSET_POINT;
+    case VK_POLYGON_MODE_LINE: return rsx::M_POLY_OFFSET_LINE;
+    default: return rsx::M_POLY_OFFSET_FILL;
     }
 }
 

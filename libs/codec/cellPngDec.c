@@ -243,6 +243,17 @@ s32 cellPngDecReadHeader(CellPngDecMainHandle mainHandle,
     }
 }
 
+static u32 pngdec_out_components(u32 color_space)
+{
+    switch (color_space) {
+        case CELL_PNGDEC_COLOR_SPACE_GRAYSCALE: return 1;
+        case CELL_PNGDEC_COLOR_SPACE_RGB:       return 3;
+        case CELL_PNGDEC_COLOR_SPACE_RGBA:
+        case CELL_PNGDEC_COLOR_SPACE_ARGB:      return 4;
+        default:                                return 0;
+    }
+}
+
 s32 cellPngDecSetParameter(CellPngDecMainHandle mainHandle,
                            CellPngDecSubHandle subHandle,
                            u32 inParam_addr, u32 outParam_addr)
@@ -272,13 +283,10 @@ s32 cellPngDecSetParameter(CellPngDecMainHandle mainHandle,
            subHandle, sub->in_param.outputColorSpace);
 
     u32 out_cs = sub->in_param.outputColorSpace;
-    u32 out_comp;
-    switch (out_cs) {
-        case CELL_PNGDEC_COLOR_SPACE_GRAYSCALE: out_comp = 1; break;
-        case CELL_PNGDEC_COLOR_SPACE_RGB:       out_comp = 3; break;
-        case CELL_PNGDEC_COLOR_SPACE_RGBA:      out_comp = 4; break;
-        case CELL_PNGDEC_COLOR_SPACE_ARGB:      out_comp = 4; break;
-        default:                                 out_comp = 4; out_cs = CELL_PNGDEC_COLOR_SPACE_RGBA; break;
+    u32 out_comp = pngdec_out_components(out_cs);
+    if (!out_comp) {
+        out_comp = 4;
+        out_cs = CELL_PNGDEC_COLOR_SPACE_RGBA;
     }
 
     u64 widthByte = (u64)(sub->info.imageWidth * out_comp);
@@ -322,15 +330,8 @@ s32 cellPngDecDecodeData(CellPngDecMainHandle mainHandle,
 
     {
         int w, h, comp;
-        int desired_comp;
-
-        switch (sub->in_param.outputColorSpace) {
-            case CELL_PNGDEC_COLOR_SPACE_GRAYSCALE: desired_comp = 1; break;
-            case CELL_PNGDEC_COLOR_SPACE_RGB:       desired_comp = 3; break;
-            case CELL_PNGDEC_COLOR_SPACE_RGBA:      desired_comp = 4; break;
-            case CELL_PNGDEC_COLOR_SPACE_ARGB:      desired_comp = 4; break;
-            default:                                 desired_comp = 4; break;
-        }
+        int desired_comp = (int)pngdec_out_components(sub->in_param.outputColorSpace);
+        if (!desired_comp) desired_comp = 4;
 
         u8* pixels = stbi_load_from_memory(sub->src_data, (int)sub->src_size,
                                             &w, &h, &comp, desired_comp);

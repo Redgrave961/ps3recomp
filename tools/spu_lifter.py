@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from spu_disasm import SPUInstruction, disassemble_spu, spu_decode, CHANNEL_NAMES
+    from spu_disasm import SPUInstruction, disassemble_spu, CHANNEL_NAMES
 except ImportError:
     print("Error: spu_disasm.py must be in the same directory.", file=sys.stderr)
     sys.exit(1)
@@ -1748,7 +1748,7 @@ def main() -> None:
     args = p.parse_args()
 
     if args.auto_functions:
-        from find_spu_functions import detect_functions, infer_code_end, parse_elf, pick_text, text_image
+        from find_spu_functions import detect_functions, infer_code_end, parse_elf, text_image
         with open(args.auto_functions, "rb") as f:
             elf_buf = f.read()
         funcs, (text_off, base, size) = detect_functions(elf_buf)

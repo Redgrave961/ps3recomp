@@ -358,7 +358,8 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
     case MFC_PUTQLLUC_CMD:
         spu_lockline_lock(ea);
         memcpy(mem, ls, MFC_ATOMIC_LINE);
-        __atomic_store_n(&ctx->resv, 0u, __ATOMIC_RELAXED); ctx->atomic_stat = 2;
+        if ((__atomic_load_n(&ctx->resv, __ATOMIC_RELAXED) & ~127u) == ea) __atomic_store_n(&ctx->resv, 0u, __ATOMIC_RELAXED);
+        ctx->atomic_stat = 2;
         spu_coh_notify_write_except(ea, ctx);
         spu_lockline_unlock(ea);
         spu_rsx_window_check(ea, MFC_ATOMIC_LINE);
@@ -624,6 +625,7 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
 uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
 {
     spu_honour_stop_request(ctx);
+    uint32_t n;
     switch (channel) {
     case SPU_RdInMbox:
         if (ctx->park_on_empty_inmbox && ctx->rcv_evt_n == 0 &&
@@ -631,23 +633,29 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
             extern void spu_halt(spu_context*);
             spu_halt(ctx);
         }
-        return (uint32_t)ctx->rcv_evt_n + ctx->ch_in_mbox.count;
+        n = (uint32_t)ctx->rcv_evt_n + ctx->ch_in_mbox.count;
+        break;
     case SPU_WrOutMbox:
-        return ctx->ch_out_mbox.count >= SPU_MBOX_DEPTH
-             ? 0u : (uint32_t)(SPU_MBOX_DEPTH - ctx->ch_out_mbox.count);
+        n = ctx->ch_out_mbox.count >= SPU_MBOX_DEPTH
+          ? 0u : (uint32_t)(SPU_MBOX_DEPTH - ctx->ch_out_mbox.count);
+        break;
     case SPU_WrOutIntrMbox:
-        return ctx->ch_out_intr_mbox.count >= SPU_INTR_MBOX_DEPTH
-             ? 0u : (uint32_t)(SPU_INTR_MBOX_DEPTH - ctx->ch_out_intr_mbox.count);
-    case SPU_RdSigNotify1:   return ctx->ch_sig_notify[0].count;
-    case SPU_RdSigNotify2:   return ctx->ch_sig_notify[1].count;
+        n = ctx->ch_out_intr_mbox.count >= SPU_INTR_MBOX_DEPTH
+          ? 0u : (uint32_t)(SPU_INTR_MBOX_DEPTH - ctx->ch_out_intr_mbox.count);
+        break;
+    case SPU_RdSigNotify1:   n = ctx->ch_sig_notify[0].count; break;
+    case SPU_RdSigNotify2:   n = ctx->ch_sig_notify[1].count; break;
     case MFC_Cmd:            return MFC_QUEUE_DEPTH - mfc_for(ctx)->queue_count;
     case SPU_RdEventStat:
         spu_resv_lost_poll(ctx);
-        return (ctx->event_status & ctx->event_mask) != 0;
+        n = (ctx->event_status & ctx->event_mask) != 0;
+        break;
     case MFC_RdTagStat:      return 1;
-    case MFC_RdListStallStat: return ctx->list_stall_stat ? 1 : 0;
+    case MFC_RdListStallStat: n = ctx->list_stall_stat ? 1 : 0; break;
     default:                 return 1;
     }
+    if (!n) ps3_pause();
+    return n;
 }
 
 typedef void (*spu_fn)(spu_context*);

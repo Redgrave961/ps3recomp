@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <math.h>
+#include "ps3emu/endian.h"
 #include "ps3emu/log_first.h"
 #include "ps3emu/thread_name.h"
 #include "../../runtime/platform/ps3_sync.h"
@@ -104,7 +105,7 @@ static inline float ld_be_f32(const float* p)
 {
     u32 v;
     memcpy(&v, p, 4);
-    v = (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
+    v = ps3_bswap32(v);
     float f;
     memcpy(&f, &v, 4);
     return f;

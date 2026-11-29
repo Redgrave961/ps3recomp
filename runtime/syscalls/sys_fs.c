@@ -126,9 +126,8 @@ int sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_s
     if (hdd1_root && *hdd1_root && strncmp(ps3_path, "/dev_hdd1/", 10) == 0)
         return fs_join_root(host_path, cap, hdd1_root, ps3_path + 10);
 
-    if (strncmp(ps3_path, "/dev_flash/", 11) == 0) {
-        const char* fw = getenv("PS3_DEV_FLASH");
-        if (!fw || !*fw) fw = "D:/recomp/tools/rpcs3/dev_flash";
+    const char* fw = getenv("PS3_DEV_FLASH");
+    if (fw && *fw && strncmp(ps3_path, "/dev_flash/", 11) == 0) {
         const int fits = ps3_dev_flash_path(host_path, cap, fw, ps3_path + 11);
         fs_forward_slashes(host_path);
         return fits;

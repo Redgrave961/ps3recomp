@@ -1,8 +1,6 @@
 #include "cellRtc.h"
 #include "../../runtime/ppu/ppu_memory.h"
-#include <stdio.h>
 #include <string.h>
-#include <stdlib.h>
 #include <time.h>
 
 #ifdef _WIN32
@@ -169,11 +167,9 @@ s32 cellRtcGetTime_t(const CellRtcTick* pTick, s64* pTime)
     if (!pTick || !pTime)
         return CELL_EINVAL;
 
-    {
-        s64 t = tick_to_time_t(rtc_tick_read(pTick));
-        if (rtc_is_guest(pTime)) vm_write64((uint32_t)(uintptr_t)pTime, (u64)t);
-        else                     *pTime = t;
-    }
+    s64 t = tick_to_time_t(rtc_tick_read(pTick));
+    if (rtc_is_guest(pTime)) vm_write64((uint32_t)(uintptr_t)pTime, (u64)t);
+    else                     *pTime = t;
     return CELL_OK;
 }
 

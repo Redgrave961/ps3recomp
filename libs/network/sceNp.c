@@ -2,9 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include <time.h>
 #include "../../runtime/ppu/ppu_memory.h"
-#include "../system/cellSysutil.h"
 #include "../filesystem/npdrm.h"
 
 static int  s_np_initialized = 0;
@@ -18,7 +16,6 @@ static void np_build_fake_id(SceNpId* npId)
 
 s32 sceNpInit(u32 poolSize, void* poolPtr)
 {
-    (void)poolSize;
     (void)poolPtr;
 
     printf("[sceNp] Init(poolSize=%u, username=\"%s\")\n",
@@ -44,8 +41,6 @@ s32 sceNpTerm(void)
 
 s32 sceNpGetNpId(s32 userId, SceNpId* npId)
 {
-    (void)userId;
-
     if (!s_np_initialized)
         return SCE_NP_ERROR_NOT_INITIALIZED;
 
@@ -65,9 +60,11 @@ s32 sceNpManagerGetStatus(s32* status)
     if (!status)
         return SCE_NP_ERROR_INVALID_ARGUMENT;
     vm_write32((uint32_t)(uintptr_t)status, (uint32_t)SCE_NP_MANAGER_STATUS_OFFLINE);
-    { static int logged;
-      if (!logged) printf("[sceNp] ManagerGetStatus() -> OFFLINE\n");
-      logged = 1; }
+    static int logged;
+    if (!logged) {
+        printf("[sceNp] ManagerGetStatus() -> OFFLINE\n");
+        logged = 1;
+    }
     return CELL_OK;
 }
 
@@ -90,16 +87,11 @@ s32 sceNpManagerGetAccountRegion(u32 countryCode, u32 language)
 
 int sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_size);
 
-static s32 np_drm_is_available(const u8* k_licensee, const char* drm_path)
+s32 sceNpDrmIsAvailable2(const u8* k_licensee, const char* drm_path)
 {
     const char* path = GUEST_PTR(drm_path, const char*);
     if (!path) return (s32)NPDRM_ERROR_INVALID_PARAM;
     char host[1024];
     if (!sys_fs_translate_path(path, host, (int)sizeof host)) return (s32)NPDRM_ERROR_IO;
     return (s32)npdrm_license_available(host, GUEST_PTR(k_licensee, const u8*));
-}
-
-s32 sceNpDrmIsAvailable2(const u8* k_licensee, const char* drm_path)
-{
-    return np_drm_is_available(k_licensee, drm_path);
 }

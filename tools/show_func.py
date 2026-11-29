@@ -17,7 +17,7 @@ def norm_addr(text: str) -> int:
 
 def find_lifted(addr: int, recomp_dir: str, max_lines: int) -> bool:
     name = f"func_{addr:08X}"
-    pat = re.compile(rf"^(/\* .* \*/\n)?void {name}\(ppu_context\* ctx\) \{{",
+    pat = re.compile(rf"^(/\* .* \*/\n)?void {name}\(ppu_context\* (?:__restrict )?ctx\) \{{",
                      re.M)
     paths = sorted(glob.glob(os.path.join(recomp_dir, "ppu_recomp_*.cpp")))
     single = os.path.join(recomp_dir, "ppu_recomp.c")

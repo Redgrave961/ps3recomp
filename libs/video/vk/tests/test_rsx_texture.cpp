@@ -13,7 +13,7 @@ using namespace rsx;
 
 static int g_checks = 0;
 static int g_fails = 0;
-static const texture_support k_support{ 4096, 512, 4096, true, true };
+static const texture_support k_support{ 4096, 512, 4096, true, true, true, true };
 
 #define CHECK(c)                                                                  \
     do {                                                                          \
@@ -777,7 +777,7 @@ static void test_describe_rules()
     r = make_regs(0x85, false, 2, true, 8192, 8192, 1, 1, 0, false);
     CHECK(!texture_describe(r, false, k_support, d));
     {
-        const texture_support small{ 1024, 64, 512, false, false };
+        const texture_support small{ 1024, 64, 512, false, false, false, false };
         r = make_regs(0x85, false, 2, true, 1024, 1024, 1, 1, 0, false);
         CHECK(!texture_describe(r, false, small, d));
         r = make_regs(0x85, false, 3, false, 64, 64, 128, 1, 0, false);
@@ -789,7 +789,29 @@ static void test_describe_rules()
         r = make_regs(0x8B, false, 2, false, 16, 16, 1, 1, 0, false);
         r.address |= 0x7u << 20;
         CHECK(texture_describe(r, false, small, d) && d.format == VK_FORMAT_R8G8_UNORM && d.ops.gamma_mask == 0x7);
+        CHECK(texture_describe(r, false, k_support, d) && d.format == VK_FORMAT_R8G8_UNORM && d.ops.gamma_mask == 0x7);
+        r.address |= 0xFu << 20;
+        CHECK(texture_describe(r, false, small, d) && d.format == VK_FORMAT_R8G8_UNORM && d.ops.gamma_mask == 0xF);
         CHECK(texture_describe(r, false, k_support, d) && d.format == VK_FORMAT_R8G8_SRGB && d.ops.gamma_mask == 0);
+        r = make_regs(0x81, false, 2, false, 16, 16, 1, 1, 0, false);
+        r.address |= 0xFu << 20;
+        CHECK(texture_describe(r, false, k_support, d) && d.format == VK_FORMAT_R8_UNORM && d.ops.gamma_mask == 0xF);
+        r = make_regs(0x9E, false, 2, false, 16, 16, 1, 1, 0, false);
+        r.address |= 0x7u << 20;
+        CHECK(texture_describe(r, false, k_support, d) && d.format == VK_FORMAT_B8G8R8A8_SRGB && d.ops.gamma_mask == 0);
+        r = make_regs(0x85, false, 2, false, 16, 16, 1, 1, 0, false);
+        r.filter |= 0xF0000000u;
+        CHECK(texture_describe(r, false, small, d) && d.format == VK_FORMAT_B8G8R8A8_UNORM && d.ops.sign_mask == 0xF);
+        CHECK(texture_describe(r, false, k_support, d) && d.format == VK_FORMAT_B8G8R8A8_SNORM && d.ops.sign_mask == 0);
+        r = make_regs(0x95, false, 2, false, 16, 16, 1, 1, 0, false);
+        r.filter |= 0xF0000000u;
+        CHECK(texture_describe(r, false, small, d) && d.format == VK_FORMAT_R16G16_UNORM && d.ops.sign_mask == 0xF);
+        CHECK(texture_describe(r, false, k_support, d) && d.format == VK_FORMAT_R16G16_SNORM && d.ops.sign_mask == 0);
+        r = make_regs(0x81, false, 2, false, 16, 16, 1, 1, 0, false);
+        r.filter |= 0xE0000000u;
+        CHECK(texture_describe(r, false, small, d) && d.format == VK_FORMAT_R8_SNORM && d.ops.sign_mask == 0);
+        r = make_regs(0x99, false, 2, false, 16, 16, 1, 1, 0, false);
+        CHECK(texture_describe(r, false, small, d) && d.format == VK_FORMAT_R8G8_SNORM);
     }
     std::printf("describe validation, levels, pitch and size rules: %s\n", g_fails == before ? "ok" : "MISMATCH");
 }
@@ -798,7 +820,7 @@ static void sample(const texture_regs& r, bool vertex, float cap, VkSamplerCreat
                    texture_desc& d)
 {
     CHECK(texture_describe(r, vertex, k_support, d));
-    texture_sampler(r, vertex, d, cap, info, b);
+    texture_sampler(r, vertex, d, cap, false, info, b);
 }
 
 static void test_sampler()
@@ -1017,6 +1039,131 @@ static void test_sampler()
                 g_fails == before ? "ok" : "MISMATCH");
 }
 
+static bool border_eq(const VkSamplerCustomBorderColorCreateInfoEXT& b, float r, float g, float bl, float a)
+{
+    const float* p = b.customBorderColor.float32;
+    return std::fabs(p[0] - r) < 1e-6f && std::fabs(p[1] - g) < 1e-6f && std::fabs(p[2] - bl) < 1e-6f && std::fabs(p[3] - a) < 1e-6f;
+}
+
+static float swizzled(const VkSamplerCustomBorderColorCreateInfoEXT& b, VkComponentSwizzle s, uint32_t i)
+{
+    if (s == VK_COMPONENT_SWIZZLE_IDENTITY) return b.customBorderColor.float32[i];
+    if (s == VK_COMPONENT_SWIZZLE_ZERO) return 0.f;
+    if (s == VK_COMPONENT_SWIZZLE_ONE) return 1.f;
+    return b.customBorderColor.float32[s - VK_COMPONENT_SWIZZLE_R];
+}
+
+static void test_border_swizzle_and_key()
+{
+    const int before = g_fails;
+    VkSamplerCreateInfo info;
+    VkSamplerCustomBorderColorCreateInfoEXT bc;
+    texture_desc d;
+    {
+        texture_regs r = make_regs(0x83, false, 2, false, 64, 64, 1, 1, 0, false);
+        r.address = 0x00030404u;
+        r.border = 0x80FF4000u;
+        CHECK(texture_describe(r, false, k_support, d));
+        texture_sampler(r, false, d, 16.f, false, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT && border_eq(bc, 1.f, 64.f / 255.f, 0.f, 128.f / 255.f));
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT && border_eq(bc, 64.f / 255.f, 1.f, 128.f / 255.f, 0.f));
+        const VkComponentSwizzle s[4] = { d.swizzle.r, d.swizzle.g, d.swizzle.b, d.swizzle.a };
+        const float want[4] = { 1.f, 64.f / 255.f, 0.f, 128.f / 255.f };
+        for (uint32_t i = 0; i < 4; ++i) CHECK(std::fabs(swizzled(bc, s[i], i) - want[i]) < 1e-6f);
+        r.border = 0xFF000000u;
+        texture_sampler(r, false, d, 16.f, false, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT && border_eq(bc, 0.f, 0.f, 1.f, 0.f));
+        r.border = 0xFFFFFFFFu;
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE);
+        r.border = 0;
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK);
+    }
+    {
+        texture_regs r = make_regs(0x90, false, 2, false, 64, 64, 1, 1, 0, false);
+        r.address = 0x00030404u | (4u << 28);
+        r.border = 0xFF000000u;
+        CHECK(texture_describe(r, false, k_support, d) && d.ops.depth_compare);
+        texture_sampler(r, false, d, 16.f, false, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK);
+        r.border = 0x00FF0000u;
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE);
+        r.border = 0x00800000u;
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT && border_eq(bc, 128.f / 255.f, 0.f, 0.f, 0.f));
+    }
+    {
+        texture_regs r = make_regs(0x85, false, 2, false, 64, 64, 1, 1, 0, false);
+        r.address = 0x00030404u;
+        r.border = 0xFF000000u;
+        CHECK(texture_describe(r, false, k_support, d));
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
+        r.border = 0x80FF4000u;
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT && border_eq(bc, 1.f, 64.f / 255.f, 0.f, 128.f / 255.f));
+        r.control1 = 0xAA1Bu;
+        CHECK(texture_describe(r, false, k_support, d));
+        texture_sampler(r, false, d, 16.f, true, info, bc);
+        const VkComponentSwizzle s[4] = { d.swizzle.r, d.swizzle.g, d.swizzle.b, d.swizzle.a };
+        const float want[4] = { 64.f / 255.f, 1.f, 128.f / 255.f, 0.f };
+        for (uint32_t i = 0; i < 4; ++i) CHECK(std::fabs(swizzled(bc, s[i], i) - want[i]) < 1e-6f);
+    }
+    {
+        const texture_support no_snorm{ 4096, 512, 4096, true, true, false, false };
+        texture_regs r = make_regs(0x85, false, 2, false, 64, 64, 1, 1, 0, false);
+        r.address = 0x00030404u;
+        r.border = 0x80FF4000u;
+        r.filter = 0x02052000u | 0xF0000000u;
+        CHECK(texture_describe(r, false, no_snorm, d) && d.format == VK_FORMAT_B8G8R8A8_UNORM && d.ops.sign_mask == 0xF);
+        texture_sampler(r, false, d, 16.f, false, info, bc);
+        CHECK(info.magFilter == VK_FILTER_NEAREST && info.minFilter == VK_FILTER_NEAREST);
+        CHECK(info.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT && border_eq(bc, 127.f / 255.f, 192.f / 255.f, 128.f / 255.f, 0.f));
+    }
+    {
+        VkSamplerCreateInfo a{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        a.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+        VkSamplerCreateInfo b = a;
+        b.unnormalizedCoordinates = VK_TRUE;
+        CHECK(sampler_key(a, nullptr, nullptr) != sampler_key(b, nullptr, nullptr));
+        b = a;
+        b.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+        CHECK(sampler_key(a, nullptr, nullptr) != sampler_key(b, nullptr, nullptr));
+        b = a;
+        b.compareOp = VK_COMPARE_OP_ALWAYS;
+        CHECK(sampler_key(a, nullptr, nullptr) != sampler_key(b, nullptr, nullptr));
+        b = a;
+        b.addressModeW = VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+        CHECK(sampler_key(a, nullptr, nullptr) != sampler_key(b, nullptr, nullptr));
+        VkSamplerCustomBorderColorCreateInfoEXT ba{ VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT };
+        VkSamplerCustomBorderColorCreateInfoEXT bb = ba;
+        bb.format = VK_FORMAT_B4G4R4A4_UNORM_PACK16;
+        CHECK(sampler_key(a, &ba, nullptr) != sampler_key(a, nullptr, nullptr));
+        CHECK(sampler_key(a, &ba, nullptr) != sampler_key(a, &bb, nullptr));
+        bb = ba;
+        bb.customBorderColor.float32[2] = 0.5f;
+        CHECK(sampler_key(a, &ba, nullptr) != sampler_key(a, &bb, nullptr));
+        VkSamplerBorderColorComponentMappingCreateInfoEXT ma{ VK_STRUCTURE_TYPE_SAMPLER_BORDER_COLOR_COMPONENT_MAPPING_CREATE_INFO_EXT };
+        ma.components = { VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_B };
+        VkSamplerBorderColorComponentMappingCreateInfoEXT mb = ma;
+        mb.srgb = VK_TRUE;
+        CHECK(sampler_key(a, &ba, &ma) != sampler_key(a, &ba, nullptr));
+        CHECK(sampler_key(a, &ba, &ma) != sampler_key(a, &ba, &mb));
+        mb = ma;
+        mb.components.a = VK_COMPONENT_SWIZZLE_R;
+        CHECK(sampler_key(a, &ba, &ma) != sampler_key(a, &ba, &mb));
+        CHECK(sampler_key(a, &ba, &ma) == sampler_key(a, &ba, &ma));
+    }
+    std::printf("border swizzle, snorm fallback and sampler key: %s\n", g_fails == before ? "ok" : "MISMATCH");
+}
+
 static double bench_convert(const texture_regs& r, int iters, double& mbps_guest, double& mbps_staging)
 {
     texture_desc d;
@@ -1105,6 +1252,7 @@ int main()
     test_remap_and_ops();
     test_describe_rules();
     test_sampler();
+    test_border_swizzle_and_key();
     benchmarks();
     std::printf("%d checks, %d failures\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

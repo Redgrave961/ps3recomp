@@ -62,11 +62,6 @@ s32 sceNpLookupWaitAsync(s32 transId, u32 result)
     return sceNpLookupPollAsync(transId, result);
 }
 
-static void empty_avatar(u32 image)
-{
-    if (image) vm_write32(image + AVATAR_IMAGE_DATA_SIZE, 0);
-}
-
 s32 sceNpLookupUserProfileAsync(s32 transId, u32 npId, u32 userInfo, u32 aboutMe,
                                 u32 languages, u32 countryCode, u32 avatarImage, s32 prio)
 {
@@ -85,6 +80,6 @@ s32 sceNpLookupUserProfileAsync(s32 transId, u32 npId, u32 userInfo, u32 aboutMe
         vm_write32(languages + 8, 0);
     }
     if (countryCode) memcpy(vm_ptr8(countryCode), "us\0", 4);
-    empty_avatar(avatarImage);
+    if (avatarImage) vm_write32(avatarImage + AVATAR_IMAGE_DATA_SIZE, 0);
     return CELL_OK;
 }

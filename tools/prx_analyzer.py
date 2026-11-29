@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from elf_parser import ELFFile, ET_SCE_PPURELEXEC
+from elf_parser import ELFFile
 from nid_database import NIDDatabase, get_default_db
 
 

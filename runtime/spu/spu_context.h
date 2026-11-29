@@ -333,6 +333,14 @@ static inline uint32_t spu_channel_read(spu_channel* ch)
     return val;
 }
 
+static inline void spu_channel_signal(spu_channel* ch, uint32_t val, int or_mode)
+{
+    SPU_CH_LOCK(ch);
+    ch->value = or_mode && ch->count ? ch->value | val : val;
+    ch->count = 1;
+    SPU_CH_UNLOCK(ch);
+}
+
 static inline int spu_channel_has_data(const spu_channel* ch)
 {
     return ch->count > 0;

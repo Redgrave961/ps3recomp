@@ -85,7 +85,7 @@ ROOT = os.path.abspath(os.path.join(HERE, ".."))
 
 sys.path.insert(0, HERE)
 try:
-    from ppu_disasm import decode, disassemble_bytes
+    from ppu_disasm import disassemble_bytes
     from elf_parser import ELFFile, PT_LOAD
 except ImportError as exc:
     print(f"Error: could not import ppu_disasm/elf_parser from {HERE}: {exc}",

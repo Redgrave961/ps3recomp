@@ -74,6 +74,12 @@ void        spu_coh_notify_write(uint32_t addr);
             spu_lockline_unlock((uint32_t)(addr));                            \
         } else {                                                              \
             memcpy(vm_ptr8((uint32_t)(addr)), (src), (n));                    \
+            __atomic_signal_fence(__ATOMIC_SEQ_CST);                          \
+            if (spu_coh_line_reserved((uint32_t)(addr))) {                    \
+                spu_lockline_lock((uint32_t)(addr));                          \
+                spu_coh_notify_write((uint32_t)(addr));                       \
+                spu_lockline_unlock((uint32_t)(addr));                        \
+            }                                                                 \
         }                                                                     \
         vm_track_write((uint32_t)(addr), (n));                                \
     } while (0)

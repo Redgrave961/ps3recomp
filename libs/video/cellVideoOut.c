@@ -5,14 +5,10 @@
 #include <string.h>
 #include <stdint.h>
 
-#define GUEST_PTR(p, T) ((T)((p) ? (void*)(vm_base + (uint32_t)(uintptr_t)(p)) : (void*)0))
-
 static u8  s_resolution_id  = CELL_VIDEO_OUT_RESOLUTION_720;
 static u8  s_color_format   = CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8R8G8B8;
 static u8  s_aspect         = CELL_VIDEO_OUT_ASPECT_16_9;
 static u32 s_pitch          = 1280 * 4;
-
-static void get_resolution_wh(u32 resId, u16* w, u16* h);
 
 static void get_resolution_wh(u32 resId, u16* w, u16* h)
 {
@@ -70,9 +66,8 @@ s32 cellVideoOutConfigure(u32 videoOut, CellVideoOutConfiguration* config,
     s_color_format  = config->format;
     s_aspect        = config->aspect != CELL_VIDEO_OUT_ASPECT_AUTO ? config->aspect : CELL_VIDEO_OUT_ASPECT_16_9;
 
-    if (ps3_bswap32(config->pitch) > 0) {
-        s_pitch = ps3_bswap32(config->pitch);
-    } else {
+    s_pitch = ps3_bswap32(config->pitch);
+    if (!s_pitch) {
         u16 w, h;
         get_resolution_wh(s_resolution_id, &w, &h);
         s_pitch = (u32)w * 4;

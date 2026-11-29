@@ -13,11 +13,13 @@
 #elif defined(__linux__)
 #  include <errno.h>
 #  include <linux/futex.h>
+#  include <sched.h>
 #  include <sys/syscall.h>
 #  include <time.h>
 #  include <unistd.h>
 #else
 #  include "win32_compat.h"
+#  include <sched.h>
 #  include <time.h>
 #endif
 
@@ -203,15 +205,20 @@ void ps3_brief_wake(volatile uint32_t* addr)
 
 void ps3_sleep_us(uint64_t us)
 {
-    if (!us) return;
-    static _Thread_local uint64_t t_credit_ns;
+    static _Thread_local uint64_t t_credit_ns, t_credit_at;
     const uint64_t want = us * 1000ull;
+    const uint64_t start = ps3_sync_now_ns();
+    if (start - t_credit_at >= PS3_SLEEP_CREDIT_MAX_NS) t_credit_ns = 0;
     if (t_credit_ns >= want) {
         t_credit_ns -= want;
+#if defined(_WIN32)
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
         return;
     }
     const uint64_t need = want - t_credit_ns;
-    const uint64_t start = ps3_sync_now_ns();
 #if defined(_WIN32)
     HANDLE timer = armed_timer((need + 999) / 1000);
     if (timer) WaitForSingleObject(timer, INFINITE);
@@ -226,7 +233,8 @@ void ps3_sleep_us(uint64_t us)
     struct timespec ts = { (time_t)(need / 1000000000ull), (long)(need % 1000000000ull) };
     while (nanosleep(&ts, &ts) != 0) {}
 #endif
-    const uint64_t slept = ps3_sync_now_ns() - start;
+    t_credit_at = ps3_sync_now_ns();
+    const uint64_t slept = t_credit_at - start;
     const uint64_t over = slept > need ? slept - need : 0;
     t_credit_ns = over < PS3_SLEEP_CREDIT_MAX_NS ? over : PS3_SLEEP_CREDIT_MAX_NS;
 }

@@ -885,22 +885,22 @@ extern "C" int ppu_opd_resolve(uint32_t opd, uint32_t* code, uint32_t* toc)
 }
 
 extern "C" void (*g_ppu_thread_entry_trampoline)(ppu_context*);
-static uint32_t ppu_tls_new_block(void)
+static uint32_t ppu_tls_new_block(uint64_t tid)
 {
-    if (!g_tls_memsz) return 0;
-    uint32_t total = (g_tls_memsz + 0xFFFu) & ~0xFFFu;
+    if (!g_tls_memsz || !tid) return 0;
+    const uint64_t total = (g_tls_memsz + 0xFFFu) & ~0xFFFu;
     uint32_t lim   = 0x11000000u;
     if (ppu_vm_size && ppu_vm_size < lim) lim = ppu_vm_size;
-    static uint32_t s_bump = 0;
-    uint32_t off  = __atomic_fetch_add(&s_bump, total, __ATOMIC_RELAXED);
-    uint32_t base = PPU_TLS_IMG + total + off;
-    if (base + total > lim) {
+    const uint64_t at = PPU_TLS_IMG + total * tid;
+    if (at + total > lim) {
         static int s_warned = 0;
         if (!__atomic_exchange_n(&s_warned, 1, __ATOMIC_RELAXED))
-            fprintf(stderr, "[ppu] TLS window full after %u thread blocks: later "
-                    "threads share the main thread's TLS\n", (unsigned)(off / total));
+            fprintf(stderr, "[ppu] TLS window holds %u thread blocks: thread %llu and "
+                    "later share the main thread's TLS\n", (unsigned)((lim - PPU_TLS_IMG) / total - 1u),
+                    (unsigned long long)tid);
         return 0;
     }
+    const uint32_t base = (uint32_t)at;
     if (g_tls_filesz) memcpy(vm_base + base, vm_base + g_tls_vaddr, g_tls_filesz);
     if (g_tls_memsz > g_tls_filesz)
         memset(vm_base + base + g_tls_filesz, 0, g_tls_memsz - g_tls_filesz);
@@ -912,7 +912,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
     uint32_t code = 0, toc = 0;
     ppu_opd_resolve((uint32_t)ctx->cia, &code, &toc);
     if (toc) ctx->gpr[2] = toc;
-    if (!ctx->gpr[13]) { uint32_t tp = ppu_tls_new_block();
+    if (!ctx->gpr[13]) { uint32_t tp = ppu_tls_new_block(ctx->thread_id);
                          ctx->gpr[13] = tp ? tp : PPU_TLS_TP; }
     ppu_fn fn = ppu_lookup(code);
     if (!fn) {
@@ -993,7 +993,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
     ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
-    ctx.gpr[13] = PPU_TLS_TP;
+    ctx.gpr[13] = g_active_ctx && g_active_ctx->gpr[13] ? g_active_ctx->gpr[13] : PPU_TLS_TP;
     ctx.cia     = code;
     ppu_context* saved_active = g_active_ctx;
     ctx.thread_id = saved_active ? saved_active->thread_id
@@ -1031,7 +1031,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
     ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
-    ctx.gpr[13] = PPU_TLS_TP;
+    ctx.gpr[13] = g_active_ctx && g_active_ctx->gpr[13] ? g_active_ctx->gpr[13] : PPU_TLS_TP;
     ctx.cia     = code;
     ppu_context* saved_active = g_active_ctx;
     ctx.thread_id = saved_active ? saved_active->thread_id

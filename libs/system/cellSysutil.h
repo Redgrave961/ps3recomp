@@ -55,8 +55,6 @@ extern "C" {
 
 #define CELL_SYSUTIL_MAX_CALLBACKS  4
 
-#define CELL_SYSCACHE_PATH_MAX  1055
-
 typedef void (*CellSysutilCallback)(u64 status, u64 param, void* userdata);
 
 s32 cellSysutilRegisterCallback(s32 slot, CellSysutilCallback func, void* userdata);
@@ -66,9 +64,6 @@ s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8]);
 s32 cellSysutilQueueGuestCallback(u32 opd, u64 arg0, u64 arg1);
 s32 ps3_sysutil_language(void);
 void ps3_sysutil_set_language(s32 lang);
-
-s32 cellSysutilQueueGuestCallback(u32 opd, u64 arg0, u64 arg1);
-s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8]);
 
 void cellSysutilQueueEvent(int slot, u32 status, u32 param);
 

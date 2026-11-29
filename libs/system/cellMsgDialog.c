@@ -15,16 +15,18 @@ static const char* guest_str(const void* p)
     return (ea && vm_base) ? (const char*)(vm_base + ea) : "<null>";
 }
 
-static s32 queue_dialog_callback(CellMsgDialogCallback cb, int32_t result,
-                                 void* userdata)
-{
-    return cellSysutilQueueGuestCallback((u32)(uintptr_t)cb,
-        (u64)(int64_t)result, (u64)(uintptr_t)userdata);
-}
-
 static int                   s_dialog_open = 0;
 static CellMsgDialogCallback s_callback    = NULL;
 static void*                 s_userdata    = NULL;
+
+static s32 dialog_finish(s32 result)
+{
+    CellMsgDialogCallback cb = s_callback;
+    if (!cb) return CELL_OK;
+    s_callback = NULL;
+    return cellSysutilQueueGuestCallback((u32)(uintptr_t)cb,
+        (u64)(int64_t)result, (u64)(uintptr_t)s_userdata);
+}
 
 static ULONGLONG s_nobutton_deadline = 0;
 
@@ -87,8 +89,7 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
                       button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_NONE);
 
     if (!stays_open) {
-        s32 result = CELL_MSGDIALOG_BUTTON_OK;
-
+        s32 result;
         if (button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO) {
             static int forced = -1;
             if (forced < 0) {
@@ -111,18 +112,13 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
         }
 
         s_dialog_open = 0;
-        if (s_callback) {
-            CellMsgDialogCallback cb = s_callback;
-            s_callback = NULL;
-            return queue_dialog_callback(cb, result, s_userdata);
-        }
-    } else {
-        printf("[cellMsgDialog] %s dialog opened (waits for Close/Abort)\n",
-               has_progress ? "Progress bar" : "No-button");
-        s_nobutton_deadline = (!has_progress && nobutton_grace_ms())
-            ? GetTickCount64() + nobutton_grace_ms() : 0;
+        return dialog_finish(result);
     }
 
+    printf("[cellMsgDialog] %s dialog opened (waits for Close/Abort)\n",
+           has_progress ? "Progress bar" : "No-button");
+    s_nobutton_deadline = (!has_progress && nobutton_grace_ms())
+        ? GetTickCount64() + nobutton_grace_ms() : 0;
     return CELL_OK;
 }
 
@@ -136,14 +132,7 @@ s32 cellMsgDialogClose(float delayMs)
 
     s_dialog_open = 0;
     s_nobutton_deadline = 0;
-
-    if (s_callback) {
-        CellMsgDialogCallback cb = s_callback;
-        s_callback = NULL;
-        return queue_dialog_callback(cb, CELL_MSGDIALOG_BUTTON_NONE, s_userdata);
-    }
-
-    return CELL_OK;
+    return dialog_finish(CELL_MSGDIALOG_BUTTON_NONE);
 }
 
 s32 cellMsgDialogAbort(void)
@@ -184,9 +173,5 @@ void cellMsgDialog_tick(void)
     s_dialog_open = 0;
     printf("[cellMsgDialog] no-button dialog auto-dismissed after %u ms\n",
            nobutton_grace_ms());
-    if (s_callback) {
-        CellMsgDialogCallback cb = s_callback;
-        s_callback = NULL;
-        queue_dialog_callback(cb, CELL_MSGDIALOG_BUTTON_NONE, s_userdata);
-    }
+    dialog_finish(CELL_MSGDIALOG_BUTTON_NONE);
 }

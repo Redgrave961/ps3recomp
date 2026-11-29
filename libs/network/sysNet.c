@@ -32,7 +32,7 @@
 #include "host_socket_send.h"
 #include "sysNet.h"
 #include "../../runtime/ppu/ppu_context.h"
-#include "../../runtime/ppu/ppu_memory.h"
+#include "../guest_struct.h"
 #include "../../runtime/memory/vm_track.h"
 #include "../../include/ps3emu/nid.h"
 
@@ -41,8 +41,6 @@
 #include <stdlib.h>
 
 extern void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
-
-#define EA(p) ((uint32_t)(uintptr_t)(p))
 
 #define SYS_NET_SOCK_DGRAM_P2P   6
 #define SYS_NET_SOCK_STREAM_P2P  10
@@ -71,7 +69,12 @@ static int32_t  s_errno = 0;
 
 #define HOSTENT_SCRATCH 320u
 
-static int net_trace(void);
+static int net_trace(void)
+{
+    static int t = -1;
+    if (t < 0) t = getenv("PS3_NET_TRACE") ? 1 : 0;
+    return t;
+}
 
 static uint32_t scratch(uint32_t* ea, uint32_t size)
 {
@@ -280,9 +283,9 @@ int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addr
     (void)addrlen;
     struct sockaddr_in a;
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
-    if (read_sockaddr(EA(addr), &a)) return fail(SYS_NET_EINVAL);
+    if (read_sockaddr(GUEST_EA(addr), &a)) return fail(SYS_NET_EINVAL);
     if (s_sockets[s].p2p) {
-        s_sockets[s].vport = vm_read16(EA(addr) + 8);
+        s_sockets[s].vport = vm_read16(GUEST_EA(addr) + 8);
         a.sin_port = htons(p2p_port());
         a.sin_addr.s_addr = htonl(INADDR_ANY);
         if (s_sockets[s].stream) {
@@ -331,8 +334,8 @@ int32_t sys_net_bnet_accept(int32_t s, sys_net_sockaddr* addr, uint32_t* addrlen
     s_sockets[slot].stream = 1;
     if (net_trace()) printf("[sys_net] accept(%d) -> %d\n", s, slot);
     s_sockets[slot].vport = s_sockets[s].vport;
-    write_sockaddr(EA(addr), EA(addrlen), &a);
-    if (addr && s_sockets[s].p2p) vm_write16(EA(addr) + 8, ntohs(a.sin_port));
+    write_sockaddr(GUEST_EA(addr), GUEST_EA(addrlen), &a);
+    if (addr && s_sockets[s].p2p) vm_write16(GUEST_EA(addr) + 8, ntohs(a.sin_port));
     return slot;
 }
 
@@ -341,9 +344,9 @@ int32_t sys_net_bnet_connect(int32_t s, const sys_net_sockaddr* addr, uint32_t a
     (void)addrlen;
     struct sockaddr_in a;
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
-    if (read_sockaddr(EA(addr), &a)) return fail(SYS_NET_EINVAL);
-    if (s_sockets[s].p2p && s_sockets[s].stream && vm_read16(EA(addr) + 8)) {
-        a.sin_port = htons(vm_read16(EA(addr) + 8));
+    if (read_sockaddr(GUEST_EA(addr), &a)) return fail(SYS_NET_EINVAL);
+    if (s_sockets[s].p2p && s_sockets[s].stream && vm_read16(GUEST_EA(addr) + 8)) {
+        a.sin_port = htons(vm_read16(GUEST_EA(addr) + 8));
     }
 
     char ip[16];
@@ -372,13 +375,6 @@ static int host_recv_flags(int32_t flags)
     if (flags & SYS_NET_MSG_PEEK)    f |= MSG_PEEK;
     if (flags & SYS_NET_MSG_WAITALL) f |= MSG_WAITALL;
     return f;
-}
-
-static int net_trace(void)
-{
-    static int t = -1;
-    if (t < 0) t = getenv("PS3_NET_TRACE") ? 1 : 0;
-    return t;
 }
 
 static void trace(const char* op, int32_t s, int n, const struct sockaddr_in* a)
@@ -411,7 +407,7 @@ int32_t sys_net_bnet_send(int32_t s, const void* buf, uint32_t len, int32_t flag
 {
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     if (would_block(s, flags, POLLOUT)) return fail(SYS_NET_EWOULDBLOCK);
-    int n = send(s_sockets[s].host_fd, GUEST_PTR(EA(buf), const char*), (int)len, PS3_NET_HOST_SEND_FLAGS);
+    int n = send(s_sockets[s].host_fd, GUEST_PTR(GUEST_EA(buf), const char*), (int)len, PS3_NET_HOST_SEND_FLAGS);
     if (net_trace()) trace("send", s, n, NULL);
     return n == HOST_SOCKET_ERROR ? host_fail() : n;
 }
@@ -423,9 +419,9 @@ int32_t sys_net_bnet_sendto(int32_t s, const void* buf, uint32_t len, int32_t fl
     struct sockaddr_in a;
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     if (!to) return sys_net_bnet_send(s, buf, len, flags);
-    if (read_sockaddr(EA(to), &a)) return fail(SYS_NET_EINVAL);
+    if (read_sockaddr(GUEST_EA(to), &a)) return fail(SYS_NET_EINVAL);
     if (would_block(s, flags, POLLOUT)) return fail(SYS_NET_EWOULDBLOCK);
-    int n = sendto(s_sockets[s].host_fd, GUEST_PTR(EA(buf), const char*), (int)len, PS3_NET_HOST_SEND_FLAGS,
+    int n = sendto(s_sockets[s].host_fd, GUEST_PTR(GUEST_EA(buf), const char*), (int)len, PS3_NET_HOST_SEND_FLAGS,
                    (struct sockaddr*)&a, sizeof(a));
     if (net_trace()) trace("sendto", s, n, &a);
     return n == HOST_SOCKET_ERROR ? host_fail() : n;
@@ -435,7 +431,7 @@ int32_t sys_net_bnet_recv(int32_t s, void* buf, uint32_t len, int32_t flags)
 {
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     if (would_block(s, flags, POLLIN)) return fail(SYS_NET_EWOULDBLOCK);
-    char* dst = GUEST_PTR(EA(buf), char*);
+    char* dst = GUEST_PTR(GUEST_EA(buf), char*);
     vm_io_begin(dst, len);
     int n = recv(s_sockets[s].host_fd, dst, (int)len, host_recv_flags(flags));
     vm_io_end(dst, len);
@@ -453,14 +449,14 @@ int32_t sys_net_bnet_recvfrom(int32_t s, void* buf, uint32_t len, int32_t flags,
     if (would_block(s, flags, POLLIN)) return fail(SYS_NET_EWOULDBLOCK);
     memset(&a, 0, sizeof(a));
     alen = sizeof(a);
-    char* dst = GUEST_PTR(EA(buf), char*);
+    char* dst = GUEST_PTR(GUEST_EA(buf), char*);
     vm_io_begin(dst, len);
     n = recvfrom(s_sockets[s].host_fd, dst, (int)len, host_recv_flags(flags), (struct sockaddr*)&a, &alen);
     vm_io_end(dst, len);
     if (n == HOST_SOCKET_ERROR) return host_fail();
     if (net_trace()) trace("recvfrom", s, n, &a);
-    write_sockaddr(EA(from), EA(fromlen), &a);
-    if (from && s_sockets[s].p2p) vm_write16(EA(from) + 8, s_sockets[s].vport);
+    write_sockaddr(GUEST_EA(from), GUEST_EA(fromlen), &a);
+    if (from && s_sockets[s].p2p) vm_write16(GUEST_EA(from) + 8, s_sockets[s].vport);
     return n;
 }
 
@@ -480,7 +476,7 @@ static int set_timeout(host_socket_t fd, int name, uint32_t val_ea, uint32_t len
 int32_t sys_net_bnet_setsockopt(int32_t s, int32_t level, int32_t optname,
                                 const void* optval, uint32_t optlen)
 {
-    uint32_t v_ea = EA(optval);
+    uint32_t v_ea = GUEST_EA(optval);
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     host_socket_t fd = s_sockets[s].host_fd;
     int val = (v_ea && optlen >= 4) ? (int)vm_read32(v_ea) : 0;
@@ -530,7 +526,7 @@ int32_t sys_net_bnet_setsockopt(int32_t s, int32_t level, int32_t optname,
 int32_t sys_net_bnet_getsockopt(int32_t s, int32_t level, int32_t optname,
                                 void* optval, uint32_t* optlen)
 {
-    uint32_t v_ea = EA(optval), len_ea = EA(optlen);
+    uint32_t v_ea = GUEST_EA(optval), len_ea = GUEST_EA(optlen);
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     host_socket_t fd = s_sockets[s].host_fd;
     int val = 0;
@@ -577,7 +573,7 @@ int32_t sys_net_bnet_getsockname(int32_t s, sys_net_sockaddr* addr, uint32_t* ad
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     if (getsockname(s_sockets[s].host_fd, (struct sockaddr*)&a, &len) == HOST_SOCKET_ERROR)
         return host_fail();
-    write_sockaddr(EA(addr), EA(addrlen), &a);
+    write_sockaddr(GUEST_EA(addr), GUEST_EA(addrlen), &a);
     return 0;
 }
 
@@ -588,7 +584,7 @@ int32_t sys_net_bnet_getpeername(int32_t s, sys_net_sockaddr* addr, uint32_t* ad
     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
     if (getpeername(s_sockets[s].host_fd, (struct sockaddr*)&a, &len) == HOST_SOCKET_ERROR)
         return host_fail();
-    write_sockaddr(EA(addr), EA(addrlen), &a);
+    write_sockaddr(GUEST_EA(addr), GUEST_EA(addrlen), &a);
     return 0;
 }
 
@@ -633,7 +629,7 @@ int32_t sys_net_bnet_poll(sys_net_pollfd* fds, uint32_t nfds, int32_t timeout_ms
 {
     int32_t gfd[NET_POLL_MAX];
     short gev[NET_POLL_MAX], grev[NET_POLL_MAX];
-    uint32_t base = EA(fds);
+    uint32_t base = GUEST_EA(fds);
     if (nfds > NET_POLL_MAX) return fail(SYS_NET_EINVAL);
     if (!base && nfds) return fail(SYS_NET_EINVAL);
 
@@ -650,7 +646,7 @@ int32_t sys_net_bnet_poll(sys_net_pollfd* fds, uint32_t nfds, int32_t timeout_ms
 int32_t sys_net_bnet_select(int32_t nfds, void* readfds, void* writefds,
                             void* exceptfds, void* timeout)
 {
-    uint32_t rd = EA(readfds), wr = EA(writefds), ex = EA(exceptfds), tv = EA(timeout);
+    uint32_t rd = GUEST_EA(readfds), wr = GUEST_EA(writefds), ex = GUEST_EA(exceptfds), tv = GUEST_EA(timeout);
     int32_t gfd[NET_POLL_MAX];
     short gev[NET_POLL_MAX], grev[NET_POLL_MAX];
     int n = 0;
@@ -706,8 +702,8 @@ int32_t sys_net_bnet_inet_pton(int32_t family, const char* src, void* dst)
         (void)fail(SYS_NET_EAFNOSUPPORT);
         return -1;
     }
-    const char* text = GUEST_PTR(EA(src), const char*);
-    uint8_t* output = GUEST_PTR(EA(dst), uint8_t*);
+    const char* text = GUEST_PTR(GUEST_EA(src), const char*);
+    uint8_t* output = GUEST_PTR(GUEST_EA(dst), uint8_t*);
     if (!text || !output) {
         (void)fail(SYS_NET_EFAULT);
         return -1;
@@ -721,16 +717,16 @@ int32_t sys_net_bnet_inet_pton(int32_t family, const char* src, void* dst)
 int32_t sys_net_bnet_inet_aton(const char* cp, uint32_t* inp)
 {
     struct in_addr a;
-    const char* s = GUEST_PTR(EA(cp), const char*);
+    const char* s = GUEST_PTR(GUEST_EA(cp), const char*);
     if (!s || inet_pton(AF_INET, s, &a) != 1) return 0;
-    if (inp) memcpy(vm_ptr8(EA(inp)), &a, 4);
+    if (inp) memcpy(vm_ptr8(GUEST_EA(inp)), &a, 4);
     return 1;
 }
 
 uint32_t sys_net_bnet_inet_addr(const char* cp)
 {
     struct in_addr a;
-    const char* s = GUEST_PTR(EA(cp), const char*);
+    const char* s = GUEST_PTR(GUEST_EA(cp), const char*);
     if (!s || inet_pton(AF_INET, s, &a) != 1) return 0xFFFFFFFFu;
     return ntohl(a.s_addr);
 }
@@ -746,7 +742,7 @@ uint32_t sys_net_bnet_inet_ntoa(uint32_t addr)
 
 uint32_t sys_net_bnet_gethostbyname(const char* name)
 {
-    const char* host = GUEST_PTR(EA(name), const char*);
+    const char* host = GUEST_PTR(GUEST_EA(name), const char*);
     uint32_t h = scratch(&s_hostent_ea, HOSTENT_SCRATCH);
     struct addrinfo hints, *res = NULL;
     if (!host || !h) return 0;

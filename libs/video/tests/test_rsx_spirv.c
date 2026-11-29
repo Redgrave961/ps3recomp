@@ -1228,6 +1228,113 @@ static void fragment_tests(void)
     run_fp("large_400", 0x40);
 }
 
+static int spv_count(const rsx_spv_blob* b, u32 opcode, int match_value, u32 value)
+{
+    int n = 0;
+    for (u32 i = 5; i < b->count;) {
+        u32 len = b->words[i] >> 16;
+        if (!len) break;
+        if ((b->words[i] & 0xFFFFu) == opcode && (!match_value || (len > 3 && b->words[i + 3] == value))) n++;
+        i += len;
+    }
+    return n;
+}
+
+static int fp_build(const char* name, u32 control, u32 outmask, rsx_spv_blob* b)
+{
+    rsx_spv_fp_key key = { control, 0x55555555u, 0, outmask };
+    rsx_spv_fp_info info;
+    int rc = rsx_spv_fragment(g_fp, g_fpn * 4u + 64u, &key, b, &info);
+    char cname[160];
+    snprintf(cname, sizeof cname, "fp_%s translate", name);
+    check(cname, rc == 0);
+    if (rc == 0) validate(name, b);
+    return rc == 0;
+}
+
+static void regression_tests(void)
+{
+    printf("regression checks:\n");
+    rsx_spv_blob b = { 0 };
+    const u32 k_f16_max = 0x477FE000u;
+
+    fp_begin();
+    {
+        fop o = fdef(0x01);
+        o.attr = 1;
+        o.s[0] = FIN;
+        o.end = 1;
+        fp_put(&o);
+    }
+    if (fp_build("fp_export32_unclamped", 0x40, 0x3, &b)) check("fp32 export not clamped to half range", spv_count(&b, 43, 1, k_f16_max) == 0);
+    rsx_spv_blob_free(&b);
+    if (fp_build("fp_export16_clamped", 0x00, 0x3, &b)) check("fp16 export clamped to half range", spv_count(&b, 43, 1, k_f16_max) > 0);
+    rsx_spv_blob_free(&b);
+
+    fp_begin();
+    {
+        fop o = fdef(0x01);
+        o.attr = 0;
+        o.s[0] = FIN;
+        o.dst = 1;
+        fp_put(&o);
+        o = fdef(0x17);
+        o.tex = 0;
+        o.attr = 4;
+        o.s[0] = FIN;
+        o.dst = 2;
+        fp_put(&o);
+        o = fdef(0x02);
+        o.s[0] = FR(1);
+        o.s[1] = FR(2);
+        o.end = 1;
+        fp_put(&o);
+    }
+    if (fp_build("fp_wpos_texture_alphakill", 0x40 | RSX_SPV_FPCTL_FLAT_SHADING, 0x1 | RSX_SPV_FPOUT_ALPHAKILL, &b))
+        check("alpha kill emits demote", spv_count(&b, 5380, 0, 0) > 0);
+    rsx_spv_blob_free(&b);
+    if (fp_build("fp_wpos_texture", 0x40, 0x1, &b)) check("no alpha kill without key bit", spv_count(&b, 5380, 0, 0) == 0);
+    rsx_spv_blob_free(&b);
+
+    fp_begin();
+    {
+        fop o = fdef(0x43);
+        o.use_raw = 1;
+        o.raw1 = (2u << 2) | (6u << 10) | ((u32)(u8)-3 << 19);
+        o.raw2 = 2u << 2;
+        fp_put(&o);
+        o = fdef(0x02);
+        o.s[0] = FR(0);
+        o.s[1] = fsrc(1, 0, 0, SWI, 0);
+        o.useidx = 1;
+        o.addr = 0;
+        fp_put(&o);
+        o = fdef(0x01);
+        o.s[0] = FR(0);
+        o.end = 1;
+        fp_put(&o);
+    }
+    if (fp_build("fp_loop_init_step", 0x40, 0x1, &b)) {
+        check("loop initial index used", spv_count(&b, 43, 1, 6u) > 0);
+        check("loop signed step used", spv_count(&b, 43, 1, (u32)-3) > 0);
+    }
+    rsx_spv_blob_free(&b);
+
+    vp_clear();
+    vp_transform(0, 1);
+    {
+        rsx_spv_vp_key key = { 0, RSX_SPV_VPOUT_FRONTDIFFUSE, 0 };
+        rsx_spv_vp_info info;
+        int rc = rsx_spv_vertex(g_vp, &key, &b, &info);
+        check("vp_frequency_divider translate", rc == 0);
+        if (rc == 0) {
+            validate("vp_frequency_divider", &b);
+            check("frequency divide is unsigned vid/freq - base/freq", spv_count(&b, 134, 0, 0) >= 2 && spv_count(&b, 135, 0, 0) == 0);
+        }
+        rsx_spv_blob_free(&b);
+    }
+}
+
 static void run_utility(const char* name, int rc, rsx_spv_blob* b)
 {
     char cname[160];
@@ -1252,6 +1359,7 @@ static void utility_shaders(void)
     run_utility("util_overlay_vs", rsx_spv_overlay_vs(&b), &b);
     run_utility("util_overlay_fs", rsx_spv_overlay_fs(&b), &b);
     run_utility("util_motion_vectors", rsx_spv_motion_vectors(&b), &b);
+    run_utility("util_upscale_alpha", rsx_spv_upscale_alpha(&b), &b);
 }
 
 int main(int argc, char** argv)
@@ -1261,6 +1369,7 @@ int main(int argc, char** argv)
     vertex_tests();
     fragment_tests();
     toolkit_samples();
+    regression_tests();
     utility_shaders();
     printf("\nchecks: %d passed, %d failed\n", g_pass, g_fail);
     printf("modules: %d written", g_modules);

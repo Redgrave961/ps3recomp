@@ -10,8 +10,7 @@ from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ppu_disasm import (Instruction, disassemble_bytes, decode, sign_extend,
-                        bits, bit)
+from ppu_disasm import Instruction, disassemble_bytes
 
 
 def _is_mflr_r0(insn: Instruction) -> bool:

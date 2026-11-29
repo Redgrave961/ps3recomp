@@ -39,8 +39,9 @@ static void check(bool ok, const char* what, unsigned long long got)
     printf("[%%s] %%s (0x%%llX)\n", ok ? "PASS" : "FAIL", what, got);
     fails += !ok;
 }
-int main() {
+static void lwmutex_semantics() {
     const uint32_t LWM = 0x1000, ATTR = 0x2000;
+    memset(mem, 0, sizeof mem);
     vm_write32(ATTR + 0, 0x2);
     vm_write32(ATTR + 4, 0x10);
     ppu_context c = {};
@@ -59,6 +60,52 @@ int main() {
     c = {}; c.gpr[3] = LWM; c.thread_id = 2;
     sys_lwmutex_trylock(&c);
     check((uint32_t)c.gpr[3] == 0x8001000Au, "trylock while another thread holds it is CELL_EBUSY", c.gpr[3]);
+}
+static void trylock_busy() {
+    const uint32_t LWM = 0x1000, A = 0x101, B = 0x102;
+    memset(mem, 0, sizeof mem);
+    ppu_context c = {};
+    c.gpr[3] = LWM; c.thread_id = A;
+    sys_lwmutex_trylock(&c);
+    check(c.gpr[3] == 0 && vm_read32(LWM + LWM_OWNER) == A && vm_read32(LWM + LWM_RECUR) == 0,
+          "free mutex: thread A acquires", c.gpr[3]);
+    c = ppu_context{};
+    c.gpr[3] = LWM; c.thread_id = B;
+    sys_lwmutex_trylock(&c);
+    check(c.gpr[3] == 0xFFFFFFFF8001000Aull, "held by A: thread B gets sign-extended CELL_EBUSY", c.gpr[3]);
+    check(vm_read32(LWM + LWM_OWNER) == A && vm_read32(LWM + LWM_RECUR) == 0,
+          "held by A: owner and recursion unchanged", vm_read32(LWM + LWM_OWNER));
+}
+static void lwcond_layout() {
+    const uint32_t LWC = 0x1000, MTX = 0x2468, ATTR = 0x3000;
+    memset(mem, 0xAA, sizeof mem);
+    vm_write32(ATTR + 0, 0x2);
+    vm_write32(ATTR + 4, 0x10);
+    ppu_context c = {};
+    c.gpr[3] = MTX; c.gpr[4] = ATTR; c.thread_id = 1;
+    sys_lwmutex_create(&c);
+    c = ppu_context{}; c.gpr[3] = LWC; c.gpr[4] = MTX; c.gpr[5] = 0x3000;
+    sys_lwcond_create(&c);
+    uint32_t w0 = vm_read32(LWC), w4 = vm_read32(LWC + 4);
+    check(w0 == MTX && c.gpr[3] == 0, "lwcond create: +0x00 is the lwmutex EA", w0);
+    check(w4 != 0 && w4 != 0xAAAAAAAAu, "lwcond create: +0x04 is the queue id", w4);
+    int guard = 1;
+    for (int i = 8; i < 16; i++) guard &= mem[LWC + i] == 0xAA;
+    check(guard, "lwcond create: nothing written past the 8-byte sys_lwcond_t", mem[LWC + 8]);
+
+    c = ppu_context{}; c.gpr[3] = MTX; c.thread_id = 7;
+    sys_lwmutex_trylock(&c);
+    c = ppu_context{}; c.gpr[3] = MTX; c.thread_id = 7;
+    sys_lwmutex_trylock(&c);
+    c = ppu_context{}; c.gpr[3] = LWC; c.gpr[4] = 1000; c.thread_id = 7;
+    sys_lwcond_wait(&c);
+    check((uint32_t)c.gpr[3] == 0x8001000Bu && vm_read32(MTX + LWM_OWNER) == 7 && vm_read32(MTX + LWM_RECUR) == 1,
+          "lwcond wait: times out and retakes the lwmutex", c.gpr[3]);
+}
+int main() {
+    lwmutex_semantics();
+    trylock_busy();
+    lwcond_layout();
     return fails ? 1 : 0;
 }
 '''
@@ -94,8 +141,8 @@ def main():
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         print(r.stdout, end='')
         if r.returncode:
-            raise SystemExit('FAIL: lwmutex semantics')
-    print('PASS: lwmutex attribute word and trylock result')
+            raise SystemExit('FAIL: lwmutex/lwcond semantics')
+    print('PASS: lwmutex attribute word, trylock results and sys_lwcond_t layout')
 
 
 if __name__ == '__main__':

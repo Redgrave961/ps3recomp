@@ -507,7 +507,7 @@ ps3recomp maintains its own file descriptor table mapping PS3 FDs to host file h
 
 ## Interrupts (sys_interrupt)
 
-**File:** `runtime/syscalls/sys_interrupt.c`
+**File:** `runtime/spu/spu_intr.inc`
 
 ### Implementation
 

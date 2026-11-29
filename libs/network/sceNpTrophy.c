@@ -18,7 +18,6 @@
 #else
 #define PATH_SEP '/'
 #endif
-#define mkdir_p(path) ps3_utf8_mkdir(path)
 
 #define NP_TROPHY_COMM_SIGN_MAGIC 0xB9DDE13Bu
 #define TRP_HEADER_SIZE 0x40u
@@ -173,11 +172,11 @@ static void trophy_ensure_dir(void)
     for (char* p = tmp + 1; *p; p++) {
         if (*p == '/' || *p == '\\') {
             *p = '\0';
-            mkdir_p(tmp);
+            ps3_utf8_mkdir(tmp);
             *p = PATH_SEP;
         }
     }
-    mkdir_p(tmp);
+    ps3_utf8_mkdir(tmp);
     free(tmp);
 }
 
@@ -286,13 +285,8 @@ static int trophy_pack_open(TrophyContext* ctx)
 static void trophy_set_open(TrophyContext* ctx)
 {
     char lang_file[32];
-    trophy_lang_file((int)ps3_sysutil_language(), lang_file, sizeof(lang_file));
+    snprintf(lang_file, sizeof(lang_file), "TROP_%02d.SFM", (int)ps3_sysutil_language());
     trophy_set_load(&ctx->set, &ctx->pack, lang_file);
-}
-
-static const trophy_def* trophy_def_of(const TrophyContext* ctx, s32 id)
-{
-    return trophy_set_find(&ctx->set, id);
 }
 
 static s32 trophy_get_context(SceNpTrophyContext context, SceNpTrophyHandle handle,
@@ -314,7 +308,7 @@ static s32 trophy_get_context(SceNpTrophyContext context, SceNpTrophyHandle hand
 
 static s32 trophy_platinum_unlocked_by(const TrophyContext* ctx, s32 trophyId)
 {
-    const trophy_def* d = trophy_def_of(ctx, trophyId);
+    const trophy_def* d = trophy_set_find(&ctx->set,trophyId);
     if (!d || d->pid < 0 || d->pid >= SCE_NP_TROPHY_MAX_NUM_TROPHIES || ctx->unlocked[d->pid])
         return SCE_NP_TROPHY_INVALID_TROPHY_ID;
     for (int i = 0; i < ctx->set.n; i++) {
@@ -592,7 +586,7 @@ s32 sceNpTrophyGetTrophyInfo(SceNpTrophyContext context,
     if (!ctx->registered)
         return (s32)SCE_NP_TROPHY_ERROR_CONTEXT_NOT_REGISTERED;
 
-    const trophy_def* t = trophy_def_of(ctx, trophyId);
+    const trophy_def* t = trophy_set_find(&ctx->set,trophyId);
     if (!t || trophyId >= SCE_NP_TROPHY_MAX_NUM_TROPHIES)
         return (s32)SCE_NP_TROPHY_ERROR_INVALID_TROPHY_ID;
     const int unlocked = ctx->unlocked[trophyId];
@@ -631,7 +625,7 @@ s32 sceNpTrophyUnlockTrophy(SceNpTrophyContext context,
     if (!ctx->registered)
         return (s32)SCE_NP_TROPHY_ERROR_CONTEXT_NOT_REGISTERED;
 
-    const trophy_def* t = trophy_def_of(ctx, trophyId);
+    const trophy_def* t = trophy_set_find(&ctx->set,trophyId);
     if (trophyId < 0 || trophyId >= ctx->set.n || trophyId >= SCE_NP_TROPHY_MAX_NUM_TROPHIES || !t)
         return (s32)SCE_NP_TROPHY_ERROR_INVALID_TROPHY_ID;
     if (grade_of(t->grade) == SCE_NP_TROPHY_GRADE_PLATINUM)
@@ -747,7 +741,7 @@ s32 sceNpTrophyGetTrophyIcon(SceNpTrophyContext context,
     if (err) return err;
     if (!ctx->registered)
         return (s32)SCE_NP_TROPHY_ERROR_CONTEXT_NOT_REGISTERED;
-    const trophy_def* t = trophy_def_of(ctx, trophyId);
+    const trophy_def* t = trophy_set_find(&ctx->set,trophyId);
     if (!t || trophyId < 0 || trophyId >= SCE_NP_TROPHY_MAX_NUM_TROPHIES)
         return (s32)SCE_NP_TROPHY_ERROR_INVALID_TROPHY_ID;
     if (t->hidden && !ctx->unlocked[trophyId])

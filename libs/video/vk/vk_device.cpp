@@ -1,6 +1,7 @@
 #define VMA_IMPLEMENTATION
 #include "vk_device.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -27,6 +28,8 @@ const ext_entry k_extensions[] = {
       sizeof(VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT), &vk_caps::pipeline_library },
     { VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
       sizeof(VkPhysicalDeviceCustomBorderColorFeaturesEXT), &vk_caps::custom_border_color },
+    { VK_EXT_BORDER_COLOR_SWIZZLE_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BORDER_COLOR_SWIZZLE_FEATURES_EXT,
+      sizeof(VkPhysicalDeviceBorderColorSwizzleFeaturesEXT), &vk_caps::border_color_swizzle },
     { VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
       sizeof(VkPhysicalDeviceDepthClipEnableFeaturesEXT), &vk_caps::depth_clip_enable },
     { VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
@@ -139,7 +142,7 @@ bool first_feature(const void* s)
 
 }
 
-bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t count)
+bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t count, const std::vector<std::string>& optional)
 {
     if (volkInitialize() != VK_SUCCESS) {
         d.unsupported = "Vulkan is not installed on this PC.\n";
@@ -152,6 +155,15 @@ bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t co
         return false;
     }
     std::vector<const char*> ext(extensions, extensions + count);
+    if (!optional.empty()) {
+        uint32_t n = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> available(n);
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, available.data());
+        for (const std::string& e : optional)
+            if (has_extension(available, e.c_str()) && std::none_of(ext.begin(), ext.end(), [&](const char* x) { return e == x; }))
+                ext.push_back(e.c_str());
+    }
     std::vector<const char*> layers;
     const char* want = std::getenv("PS3_VK_VALIDATION");
     if (want && *want && *want != '0') {
@@ -178,7 +190,13 @@ bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t co
     ci.ppEnabledExtensionNames = ext.data();
     ci.enabledLayerCount = (uint32_t)layers.size();
     ci.ppEnabledLayerNames = layers.data();
-    VK_TRY(vkCreateInstance(&ci, nullptr, &d.instance));
+    const VkResult created = vkCreateInstance(&ci, nullptr, &d.instance);
+    if (created != VK_SUCCESS) {
+        d.unsupported = created == VK_ERROR_INCOMPATIBLE_DRIVER ? "No graphics driver with Vulkan support was found.\n"
+                                                                : "The graphics driver failed to start Vulkan (error " + std::to_string((int)created) + ").\n";
+        std::fprintf(stderr, "[vk] %s", d.unsupported.c_str());
+        return false;
+    }
     volkLoadInstanceOnly(d.instance);
     if (d.caps.validation) {
         VkDebugUtilsMessengerCreateInfoEXT mi{ VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
@@ -191,7 +209,7 @@ bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t co
     return true;
 }
 
-bool vk_device_create(vk_device& d, VkSurfaceKHR surface)
+bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<std::vector<std::string>(VkPhysicalDevice)>& optional)
 {
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(d.instance, &n, nullptr);
@@ -227,6 +245,8 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface)
         if (!std::strcmp(e.name, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) &&
             has_extension(available, VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME))
             continue;
+        if (!std::strcmp(e.name, VK_EXT_BORDER_COLOR_SWIZZLE_EXTENSION_NAME) && !has_extension(available, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME))
+            continue;
         enable.push_back(e.name);
         if (e.size) {
             void* s = chain_add(d, e.stype, e.size);
@@ -239,6 +259,11 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface)
             d.caps.*e.cap = true;
         }
     }
+    const std::vector<std::string> extra = optional(d.gpu);
+    for (const std::string& e : extra)
+        if (has_extension(available, e.c_str()) && e != VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME &&
+            std::none_of(enable.begin(), enable.end(), [&](const char* x) { return e == x; }))
+            enable.push_back(e.c_str());
     auto* f13 = static_cast<VkPhysicalDeviceVulkan13Features*>(
         chain_add(d, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, sizeof(VkPhysicalDeviceVulkan13Features)));
     auto* f12 = static_cast<VkPhysicalDeviceVulkan12Features*>(
@@ -259,6 +284,7 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface)
     }
     if (d.dynamic_state3 && !d.caps.dynamic_state3) d.caps.dynamic_state3 = d.dynamic_state3->extendedDynamicState3PolygonMode != VK_FALSE;
     d.caps.present_wait = d.caps.present_wait && d.caps.present_id;
+    d.caps.border_color_swizzle = d.caps.border_color_swizzle && d.caps.custom_border_color;
     d.caps.buffer_address = f12->bufferDeviceAddress != VK_FALSE;
     d.caps.mirror_clamp_to_edge = f12->samplerMirrorClampToEdge != VK_FALSE;
     if (d.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
@@ -279,6 +305,8 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface)
                                                VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     d.caps.r8_srgb = format_has(VK_FORMAT_R8_SRGB, k_texture);
     d.caps.r8g8_srgb = format_has(VK_FORMAT_R8G8_SRGB, k_texture);
+    d.caps.bgra8_snorm = format_has(VK_FORMAT_B8G8R8A8_SNORM, k_texture);
+    d.caps.r16g16_snorm = format_has(VK_FORMAT_R16G16_SNORM, k_texture);
     d.caps.r16_uint_storage = d.features.features.shaderStorageImageExtendedFormats &&
                               format_has(VK_FORMAT_R16_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     {
@@ -325,11 +353,11 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface)
     if (d.caps.maintenance5) ai.flags |= VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
     VK_TRY(vmaCreateAllocator(&ai, &d.vma));
 
-    std::fprintf(stderr, "[vk] %s, driver %s %s, Vulkan %u.%u.%u: push descriptors %d, dynamic state 3 %d, pipeline library %d, custom border %d (%u), fifo latest ready %d, present wait %d, rgba16_unorm %d\n",
+    std::fprintf(stderr, "[vk] %s, driver %s %s, Vulkan %u.%u.%u: push descriptors %d, dynamic state 3 %d, pipeline library %d, custom border %d (%u), border swizzle %d, bgra8 snorm %d, fifo latest ready %d, present wait %d, rgba16_unorm %d\n",
                  d.props.deviceName, d.driver.driverName, d.driver.driverInfo, VK_API_VERSION_MAJOR(d.props.apiVersion),
                  VK_API_VERSION_MINOR(d.props.apiVersion), VK_API_VERSION_PATCH(d.props.apiVersion), d.caps.push_descriptor,
                  d.caps.dynamic_state3, d.caps.pipeline_library, d.caps.custom_border_color, d.caps.max_custom_border_samplers,
-                 d.caps.fifo_latest_ready, d.caps.present_wait, d.caps.rgba16_unorm);
+                 d.caps.border_color_swizzle, d.caps.bgra8_snorm, d.caps.fifo_latest_ready, d.caps.present_wait, d.caps.rgba16_unorm);
     return true;
 }
 

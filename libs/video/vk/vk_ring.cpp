@@ -35,8 +35,13 @@ bool vk_ring::create(vk_device& d, VkDeviceSize size, VkDeviceSize persistent, V
         return false;
     }
     m_ptr = static_cast<uint8_t*>(info.pMappedData);
-    VkMemoryPropertyFlags flags = 0;
-    vmaGetAllocationMemoryProperties(d.vma, m_mem, &flags);
+    const VkPhysicalDeviceMemoryProperties* memory = nullptr;
+    vmaGetMemoryProperties(d.vma, &memory);
+    const VkMemoryType& type = memory->memoryTypes[info.memoryType];
+    const VkMemoryPropertyFlags flags = type.propertyFlags;
+    std::fprintf(stderr, "[vk] upload ring: %llu MB in memory type %u (flags 0x%X), heap %u (%llu MB)\n",
+                 (unsigned long long)(bi.size >> 20), info.memoryType, (unsigned)flags, type.heapIndex,
+                 (unsigned long long)(memory->memoryHeaps[type.heapIndex].size >> 20));
     m_coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     if (!m_ptr || !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
         std::fprintf(stderr, "[vk] upload ring is not host visible\n");

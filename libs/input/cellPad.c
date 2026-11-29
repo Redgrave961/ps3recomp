@@ -30,7 +30,7 @@ static double pad_clock(unsigned long long t0_ms)
   #define PAD_BACKEND_XINPUT 0
 #endif
 
-#if PAD_BACKEND_XINPUT || defined(_WIN32)
+#ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
     #define WIN32_LEAN_AND_MEAN
   #endif
@@ -51,16 +51,6 @@ typedef struct {
     u8   analog_ry;
     u8   trigger_l2;
     u8   trigger_r2;
-    u8   press_right;
-    u8   press_left;
-    u8   press_up;
-    u8   press_down;
-    u8   press_triangle;
-    u8   press_circle;
-    u8   press_cross;
-    u8   press_square;
-    u8   press_l1;
-    u8   press_r1;
     u16  sensor[4];
 } PadHostState;
 
@@ -301,17 +291,6 @@ static void pad_poll_xinput(void)
         s_host_state[i].trigger_l2 = gp->bLeftTrigger;
         s_host_state[i].trigger_r2 = gp->bRightTrigger;
         pad_note_input(i, SDL_GAMEPAD_TYPE_XBOX360, prev);
-
-        s_host_state[i].press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
-        s_host_state[i].press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
-        s_host_state[i].press_left     = (btns & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
-        s_host_state[i].press_right    = (btns & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
-        s_host_state[i].press_triangle = (btns & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
-        s_host_state[i].press_circle   = (btns & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
-        s_host_state[i].press_cross    = (btns & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
-        s_host_state[i].press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
-        s_host_state[i].press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
-        s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
     }
 }
 
@@ -519,17 +498,6 @@ static void pad_poll_sdl(int focused)
         s_host_state[i].trigger_r2 = pad_sdl_trigger_to_u8(rt);
         pad_note_input(i, SDL_GetGamepadType(gp), prev);
 
-        s_host_state[i].press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
-        s_host_state[i].press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
-        s_host_state[i].press_left     = (btns & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
-        s_host_state[i].press_right    = (btns & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
-        s_host_state[i].press_triangle = (btns & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
-        s_host_state[i].press_circle   = (btns & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
-        s_host_state[i].press_cross    = (btns & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
-        s_host_state[i].press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
-        s_host_state[i].press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
-        s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
-
         if (s_port_setting[i] & CELL_PAD_SETTING_SENSOR_ON)
             pad_sdl_sensors(gp, s_host_state[i].sensor);
     }
@@ -647,13 +615,8 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
         len = CELL_PAD_LEN_CHANGE_PRESS_ON;
 
     data->len = len;
-    {
-        if (port_no < PAD_MAX_HOST_PORTS && data->len) {
-            if (!s_data_fresh[port_no]) data->len = 0;
-            else                        s_data_fresh[port_no] = 0;
-        }
-    }
-    data->button[0] = 0;
+    if (!s_data_fresh[port_no]) data->len = 0;
+    else                        s_data_fresh[port_no] = 0;
     data->button[1] = (u16)(0x70 | ((len / 2) & 0xF));
 
     data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = (u16)(hs->buttons & 0xFF);
@@ -732,19 +695,28 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
               data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((held_mask >> 8) & 0xFF); }
       } }
 
+    /* PAD_STICK="lx,ly,rx,ry[,from,until][;lx,ly,rx,ry,from,until...]": stick values held over pad_clock windows. */
     { static int s_st = -1;
-      static unsigned char s_v[4] = {128,128,128,128};
-      static double s_from = 0, s_until = 1e30; static unsigned long long s_t0 = 0;
+      static struct { unsigned char v[4]; double from, until; } s_win[32];
+      static unsigned long long s_t0 = 0;
       if (!s_t0) s_t0 = GetTickCount64();
       if (s_st < 0) { const char* e = getenv("PAD_STICK");
-        s_st = e ? 1 : 0;
-        if (e) { int a=128,b=128,c=128,d=128;
-                 sscanf(e, "%d,%d,%d,%d,%lf,%lf", &a,&b,&c,&d,&s_from,&s_until);
-                 s_v[0]=(unsigned char)a; s_v[1]=(unsigned char)b;
-                 s_v[2]=(unsigned char)c; s_v[3]=(unsigned char)d; } }
-      if (s_st && pad_clock(s_t0) >= s_from && pad_clock(s_t0) < s_until) { hs->analog_lx = s_v[0]; hs->analog_ly = s_v[1];
-                  hs->analog_rx = s_v[2]; hs->analog_ry = s_v[3];
-                  hs->connected = 1; }
+        s_st = 0;
+        while (e && *e && s_st < 32) {
+            int a=128,b=128,c=128,d=128, used=0; double from=0, until=1e30;
+            if (sscanf(e, "%d,%d,%d,%d%n", &a,&b,&c,&d,&used) < 4) break;
+            e += used;
+            if (*e == ',') { int u2=0; if (sscanf(e, ",%lf,%lf%n", &from,&until,&u2) == 2) e += u2; }
+            s_win[s_st].v[0]=(unsigned char)a; s_win[s_st].v[1]=(unsigned char)b;
+            s_win[s_st].v[2]=(unsigned char)c; s_win[s_st].v[3]=(unsigned char)d;
+            s_win[s_st].from = from; s_win[s_st].until = until; s_st++;
+            while (*e == ';' || *e == ' ') e++;
+        } }
+      for (int k = 0; k < s_st; k++) {
+          const double now = pad_clock(s_t0);
+          if (now >= s_win[k].from && now < s_win[k].until) { hs->analog_lx = s_win[k].v[0]; hs->analog_ly = s_win[k].v[1];
+                  hs->analog_rx = s_win[k].v[2]; hs->analog_ry = s_win[k].v[3];
+                  hs->connected = 1; } }
       { static int sw = -1; static clock_t t0 = 0;
         if (sw < 0) { const char* e = getenv("PAD_SWEEP");
                       sw = e ? atoi(e) : 0; if (sw < 0) sw = 0; }
@@ -758,14 +730,14 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
             };
             if (!t0) t0 = clock();
             long el = (long)((double)(clock() - t0) / (double)CLOCKS_PER_SEC);
-            int k = (int)((el / (sw > 0 ? sw : 1)) % 9);
+            int k = (int)((el / sw) % 9);
             hs->analog_lx = steps[k][0]; hs->analog_ly = steps[k][1];
             hs->analog_rx = steps[k][2]; hs->analog_ry = steps[k][3];
             hs->connected = 1;
             { static int lastk = -1;
               if (k != lastk) { lastk = k;
-                fprintf(stderr, "[PADSWEEP] step %d: l=(%u,%u) r=(%u,%u)%c", k,
-                        steps[k][0], steps[k][1], steps[k][2], steps[k][3], 10); } }
+                fprintf(stderr, "[PADSWEEP] step %d: l=(%u,%u) r=(%u,%u)\n", k,
+                        steps[k][0], steps[k][1], steps[k][2], steps[k][3]); } }
         } } }
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = hs->analog_rx;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
@@ -773,16 +745,6 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
 
     if (setting & CELL_PAD_SETTING_PRESS_ON) {
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_RIGHT]    = hs->press_right;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_LEFT]     = hs->press_left;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_UP]       = hs->press_up;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_DOWN]     = hs->press_down;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_TRIANGLE] = hs->press_triangle;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_CIRCLE]   = hs->press_circle;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_CROSS]    = hs->press_cross;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_SQUARE]   = hs->press_square;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_L1]       = hs->press_l1;
-        data->button[CELL_PAD_BTN_OFFSET_PRESS_R1]       = hs->press_r1;
         data->button[CELL_PAD_BTN_OFFSET_PRESS_L2]       = hs->trigger_l2;
         data->button[CELL_PAD_BTN_OFFSET_PRESS_R2]       = hs->trigger_r2;
         static const struct { u8 word; u8 bit; u8 off; } pm[] = {
