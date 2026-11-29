@@ -144,6 +144,13 @@ void fill_pipeline_state(const frontend& f, const vk_device& d, const draw_targe
         b.alpha_op = alpha_op;
         b.write_mask = write_mask(f, k);
     }
+    if (d.caps.placeholder_color) {
+        uint32_t count = 1;
+        for (uint32_t k = 0; k < 4; k++)
+            if (key.color_format[k] != VK_FORMAT_UNDEFINED) count = k + 1u;
+        for (uint32_t k = 0; k < count; k++)
+            if (key.color_format[k] == VK_FORMAT_UNDEFINED) key.color_format[k] = VK_FORMAT_R8_UNORM;
+    }
 }
 
 void set_dynamic_state(VkCommandBuffer cmd, const frontend& f, const vk_device& d, const pipelines& p, const draw_target& t,
@@ -220,7 +227,7 @@ void set_dynamic_state(VkCommandBuffer cmd, const frontend& f, const vk_device& 
     s.logic_op = key.logic_op;
     if (p.dynamic_blend()) {
         for (uint32_t k = 0; k < 4; k++)
-            if (t.color_format[k] != VK_FORMAT_UNDEFINED) s.blend_count = k + 1u;
+            if (key.color_format[k] != VK_FORMAT_UNDEFINED) s.blend_count = k + 1u;
         for (uint32_t k = 0; k < s.blend_count; k++) {
             const blend_attachment& b = key.blend[k];
             s.blend_enable[k] = b.enable;

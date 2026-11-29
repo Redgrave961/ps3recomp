@@ -12,13 +12,14 @@ _Static_assert(offsetof(rsx_spv_vertex_layout, instance_base) == 324, "rsx_spv_v
 _Static_assert(offsetof(rsx_spv_vertex_layout, clip_planes) == 328, "rsx_spv_vertex_layout.clip_planes");
 _Static_assert(offsetof(rsx_spv_vertex_layout, flags) == 332, "rsx_spv_vertex_layout.flags");
 _Static_assert(offsetof(rsx_spv_vertex_layout, transform_branch_bits) == 336, "rsx_spv_vertex_layout.transform_branch_bits");
-_Static_assert(sizeof(rsx_spv_texture_state) == 16, "rsx_spv_texture_state layout");
+_Static_assert(sizeof(rsx_spv_texture_state) == 32, "rsx_spv_texture_state layout");
+_Static_assert(offsetof(rsx_spv_texture_state, bias) == 16, "rsx_spv_texture_state.bias");
 _Static_assert(offsetof(rsx_spv_fragment_state, fog_param) == 16, "rsx_spv_fragment_state.fog_param");
 _Static_assert(offsetof(rsx_spv_fragment_state, wpos_scale) == 24, "rsx_spv_fragment_state.wpos_scale");
 _Static_assert(offsetof(rsx_spv_fragment_state, wpos_bias) == 28, "rsx_spv_fragment_state.wpos_bias");
 _Static_assert(offsetof(rsx_spv_fragment_state, texture) == 32, "rsx_spv_fragment_state.texture");
-_Static_assert(offsetof(rsx_spv_fragment_state, texcoord_control) == 288, "rsx_spv_fragment_state.texcoord_control");
-_Static_assert(offsetof(rsx_spv_fragment_state, wpos_scale_x) == 292, "rsx_spv_fragment_state.wpos_scale_x");
+_Static_assert(offsetof(rsx_spv_fragment_state, texcoord_control) == 544, "rsx_spv_fragment_state.texcoord_control");
+_Static_assert(offsetof(rsx_spv_fragment_state, wpos_scale_x) == 548, "rsx_spv_fragment_state.wpos_scale_x");
 
 enum {
     OpExtInstImport = 11, OpExtInst = 12, OpMemoryModel = 14, OpEntryPoint = 15, OpExecutionMode = 16,
@@ -1934,11 +1935,11 @@ static u32 fp_state(fpc* c)
 {
     spv* s = c->s;
     if (c->ubo_s) return c->ubo_s;
-    u32 at = tarr(s, tu4(s), RSX_SPV_TEXTURE_UNITS, 1);
+    u32 at = tarr(s, tu4(s), RSX_SPV_TEXTURE_UNITS * 2u, 1);
     deco1(s, at, DEC_ArrayStride, 16);
     u32 u = tu(s), f = tf(s);
     u32 st_ = intern(s, OpTypeStruct, 0, (const u32[]){ u, u, f, u, f, f, f, f, at, u, f }, 11, 1);
-    static const u32 offs[11] = { 0, 4, 8, 12, 16, 20, 24, 28, 32, 288, 292 };
+    static const u32 offs[11] = { 0, 4, 8, 12, 16, 20, 24, 28, 32, 544, 548 };
     for (u32 m = 0; m < 11; m++) mdeco(s, st_, m, DEC_Offset, offs[m]);
     deco(s, st_, DEC_Block);
     c->ubo_s = gvar(s, st_, SC_Uniform, 0);
@@ -1962,7 +1963,14 @@ static u32 fp_state_f(fpc* c, u32 m)
 static u32 fp_texstate(fpc* c, u32 unit)
 {
     spv* s = c->s;
-    return ld(s, tu4(s), I(s, OpAccessChain, tptr(s, SC_Uniform, tu4(s)), fp_state(c), ci(s, 8), ci(s, (s32)unit)));
+    return ld(s, tu4(s), I(s, OpAccessChain, tptr(s, SC_Uniform, tu4(s)), fp_state(c), ci(s, 8), ci(s, (s32)(unit * 2u))));
+}
+
+static u32 fp_texbias(fpc* c, u32 unit)
+{
+    spv* s = c->s;
+    u32 v = ld(s, tu4(s), I(s, OpAccessChain, tptr(s, SC_Uniform, tu4(s)), fp_state(c), ci(s, 8), ci(s, (s32)(unit * 2u + 1u))));
+    return bc(s, tv2(s), I(s, OpVectorShuffle, tu2(s), v, v, 0, 1));
 }
 
 static u32 fp_rvar(fpc* c, u32 n)
@@ -2573,7 +2581,7 @@ static u32 fp_tex(fpc* c, const fpi* i, u32 op, u32 s0, u32 s1, u32 s2)
     }
     u32 cd;
     if (dim == 0) cd = I(s, OpCompositeConstruct, tv2(s), fmul(s, TF, exf(s, coord, 0), exf(s, fct, 0)), cf(s, 0.5f));
-    else if (dim == 1) cd = fmul(s, tv2(s), I(s, OpVectorShuffle, tv2(s), coord, coord, 0, 1), fct);
+    else if (dim == 1) cd = fadd(s, tv2(s), fmul(s, tv2(s), I(s, OpVectorShuffle, tv2(s), coord, coord, 0, 1), fct), fp_texbias(c, unit));
     else if (dim == 2) cd = I(s, OpVectorShuffle, tv3(s), coord, coord, 0, 1, 2);
     else {
         u32 f3 = I(s, OpCompositeConstruct, tv3(s), exf(s, fct, 0), exf(s, fct, 1), cf(s, 1.0f));

@@ -132,6 +132,8 @@ typedef struct rsx_spv_texture_state {
     u32 control;
     u32 remap;
     float scale[2];
+    float bias[2];
+    u32 reserved[2];
 } rsx_spv_texture_state;
 
 typedef struct rsx_spv_fragment_state {

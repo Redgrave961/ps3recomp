@@ -318,6 +318,7 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
             d.luid_valid = true;
         }
     }
+    d.caps.placeholder_color = d.driver.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     if (d.caps.custom_border_color) {
         VkPhysicalDeviceCustomBorderColorPropertiesEXT cb{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT };
         VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &cb };
@@ -353,11 +354,11 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     if (d.caps.maintenance5) ai.flags |= VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
     VK_TRY(vmaCreateAllocator(&ai, &d.vma));
 
-    std::fprintf(stderr, "[vk] %s, driver %s %s, Vulkan %u.%u.%u: push descriptors %d, dynamic state 3 %d, pipeline library %d, custom border %d (%u), border swizzle %d, bgra8 snorm %d, fifo latest ready %d, present wait %d, rgba16_unorm %d\n",
+    std::fprintf(stderr, "[vk] %s, driver %s %s, Vulkan %u.%u.%u: push descriptors %d, dynamic state 3 %d, pipeline library %d, custom border %d (%u), border swizzle %d, bgra8 snorm %d, fifo latest ready %d, present wait %d, rgba16_unorm %d, placeholder color %d\n",
                  d.props.deviceName, d.driver.driverName, d.driver.driverInfo, VK_API_VERSION_MAJOR(d.props.apiVersion),
                  VK_API_VERSION_MINOR(d.props.apiVersion), VK_API_VERSION_PATCH(d.props.apiVersion), d.caps.push_descriptor,
                  d.caps.dynamic_state3, d.caps.pipeline_library, d.caps.custom_border_color, d.caps.max_custom_border_samplers,
-                 d.caps.border_color_swizzle, d.caps.bgra8_snorm, d.caps.fifo_latest_ready, d.caps.present_wait, d.caps.rgba16_unorm);
+                 d.caps.border_color_swizzle, d.caps.bgra8_snorm, d.caps.fifo_latest_ready, d.caps.present_wait, d.caps.rgba16_unorm, d.caps.placeholder_color);
     return true;
 }
 

@@ -1113,10 +1113,27 @@ void renderer::begin_rendering(u32 clear_color_mask, const VkClearValue* clear_c
         img.stage = stage;
         img.access = access;
     };
-    for (u32 k = 0; k < m_fb.count; k++) {
+    const u32 ra_w = m_fb.scale.x.edge(m_fb.width * m_fb.aa_u);
+    const u32 ra_h = m_fb.scale.y.edge(m_fb.height * m_fb.aa_v);
+    const u32 count = m_d->caps.placeholder_color ? std::max(m_fb.count, 1u) : m_fb.count;
+    for (u32 k = 0; k < count; k++) {
         color[k].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        surface* s = m_fb.color[k];
-        if (!s) continue;
+        surface* s = k < m_fb.count ? m_fb.color[k] : nullptr;
+        if (!s) {
+            if (!m_d->caps.placeholder_color) continue;
+            if (m_placeholder.width < ra_w || m_placeholder.height < ra_h) {
+                const u32 w = std::max(m_placeholder.width, ra_w), h = std::max(m_placeholder.height, ra_h);
+                discard(m_placeholder);
+                if (!create_image(m_placeholder, VK_FORMAT_R8_UNORM, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) continue;
+            }
+            push_barrier(m_placeholder, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            color[k].imageView = m_placeholder.view;
+            color[k].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color[k].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            color[k].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            continue;
+        }
         push_barrier(s->img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         color[k].imageView = s->img.view;
@@ -1131,8 +1148,6 @@ void renderer::begin_rendering(u32 clear_color_mask, const VkClearValue* clear_c
     }
     VkRenderingAttachmentInfo depth{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     VkRenderingAttachmentInfo stencil{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-    const u32 ra_w = m_fb.scale.x.edge(m_fb.width * m_fb.aa_u);
-    const u32 ra_h = m_fb.scale.y.edge(m_fb.height * m_fb.aa_v);
     if (surface* s = m_fb.depth) {
         const bool full_depth_init = s->state == SURFACE_UNINITIALIZED && ra_w == s->img.width && ra_h == s->img.height;
         if (full_depth_init) s->state = SURFACE_VALID;
@@ -1173,7 +1188,7 @@ void renderer::begin_rendering(u32 clear_color_mask, const VkClearValue* clear_c
     VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
     ri.renderArea = { { 0, 0 }, { ra_w, ra_h } };
     ri.layerCount = 1;
-    ri.colorAttachmentCount = m_fb.count;
+    ri.colorAttachmentCount = count;
     ri.pColorAttachments = color;
     ri.pDepthAttachment = m_fb.depth ? &depth : nullptr;
     ri.pStencilAttachment = stencil.imageView ? &stencil : nullptr;

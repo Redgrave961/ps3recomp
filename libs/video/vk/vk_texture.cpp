@@ -615,6 +615,9 @@ bool renderer::resolve_texture(u32 unit, bool vertex, VkDescriptorImageInfo& out
                 path = "dummy: rescale creation failed";
                 source = native_image(*s, *source);
                 if (!source) return false;
+            } else {
+                state.bias[0] = 0.25f / (float)(s->scale.x.den * source->width);
+                state.bias[1] = 0.25f / (float)(s->scale.y.den * source->height);
             }
         }
         if (!readable(*source, read_stage)) end_rendering();

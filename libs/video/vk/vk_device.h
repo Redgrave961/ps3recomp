@@ -39,6 +39,7 @@ struct vk_caps {
     bool bgra8_snorm;
     bool r16g16_snorm;
     bool r16_uint_storage;
+    bool placeholder_color;
     uint32_t max_custom_border_samplers;
 };
 

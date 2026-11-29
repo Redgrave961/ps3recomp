@@ -252,6 +252,7 @@ private:
     image m_upscale_out;
     image m_box;
     u64 m_box_flip = 0;
+    image m_placeholder;
     std::vector<std::pair<surface*, VkDeviceSize>> m_downloads;
     image* depth_as_color(surface& s);
 
