@@ -469,11 +469,16 @@ s32 sceNpTrophyRegisterContext(SceNpTrophyContext context,
     ctx->registered = 1;
     printf("[sceNpTrophy] RegisterContext(%s): %d trophies, \"%s\"\n", ctx->name, ctx->set.n, ctx->set.title);
     if (s_on_register) {
+        trophy_set* english = (trophy_set*)malloc(sizeof *english);
+        if (english) trophy_set_load(english, &ctx->pack, "TROP_01.SFM");
         for (int i = 0; i < ctx->set.n; i++) {
             const trophy_def* td = &ctx->set.t[i];
+            const trophy_def* en = english ? trophy_set_find(english, td->id) : NULL;
+            const trophy_def* text = en && en->name[0] ? en : td;
             if (td->id >= 0 && td->id < SCE_NP_TROPHY_MAX_NUM_TROPHIES)
-                s_on_register(td->id, td->name, td->detail, td->grade, ctx->unlocked[td->id] ? 1 : 0);
+                s_on_register(td->id, text->name, text->detail, td->grade, ctx->unlocked[td->id] ? 1 : 0);
         }
+        free(english);
     }
 
     const s32 progress = ctx->set.n - 1;

@@ -27,12 +27,17 @@ std::vector<std::string> ngx_vulkan_extensions(VkInstance instance, VkPhysicalDe
 
 class upscaler {
 public:
+    struct fsr_provider {
+        int api = -1;
+        char version[32] = "";
+    };
+
     bool create(vk_device& d, VkPipelineCache cache, const std::string& cache_path, const uint64_t* submitted);
     void destroy();
     void collect(uint64_t reached);
     void release_unused(int mode);
     int caps() const { return m_caps.load(std::memory_order_acquire); }
-    const char* fsr_version() const { return m_fsr_version; }
+    const char* version(rsx_vk_upscaler u) const { return u < RSX_VK_UPSCALER_COUNT ? m_fsr[u].version : ""; }
     void render_size(uint32_t display_w, uint32_t display_h, int mode, uint32_t& out_w, uint32_t& out_h) const;
     void jitter(int mode, uint32_t render_w, uint32_t display_w, uint32_t frame_index, float& out_jx, float& out_jy) const;
     bool ready(int mode, uint32_t display_w, uint32_t display_h);
@@ -62,11 +67,14 @@ private:
     void merge_alpha(VkCommandBuffer cmd, const upscale_image& color, const upscale_image& output, const rsx_vk_upscale_frame& frame);
     bool init_ffx();
     void destroy_ffx_context();
-    void* create_ffx_context(uint32_t max_w, uint32_t max_h);
-    bool warm_ffx(void* ctx, const prepared& key);
-    bool ensure_ffx_context(uint32_t max_w, uint32_t max_h);
+    void* create_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t max_h);
+    bool warm_ffx(rsx_vk_upscaler u, void* ctx, const prepared& key);
+    bool ensure_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t max_h);
+    bool ffx_live(rsx_vk_upscaler u, uint32_t display_w, uint32_t display_h) const;
+    void destroy_prepared();
     bool init_ngx(const std::string& cache_path);
-    void release_ffx();
+    void release_upscaler(rsx_vk_upscaler u);
+    void release_ffx(rsx_vk_upscaler u);
     void release_ngx();
     void destroy_ngx_feature();
     void* create_ngx_feature(VkCommandBuffer cmd, const prepared& key);
@@ -88,10 +96,10 @@ private:
     work_image m_mv;
     work_image m_alpha;
 
-    void* m_ffx_mod = nullptr;
+    std::array<fsr_provider, RSX_VK_UPSCALER_COUNT> m_fsr{};
     void* m_ffx_ctx = nullptr;
+    rsx_vk_upscaler m_ffx_upscaler = RSX_VK_UPSCALER_NONE;
     uint32_t m_ffx_dw = 0, m_ffx_dh = 0;
-    char m_fsr_version[32] = "3.1";
 
     void* m_ngx_mod = nullptr;
     void* m_ngx_params = nullptr;

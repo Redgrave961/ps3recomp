@@ -320,9 +320,7 @@ vk::ratio clamp_render_scale(uint32_t num, uint32_t den)
 
 int supported_upscale(int mode)
 {
-    if (mode == RSX_VK_UPSCALE_OFF) return RSX_VK_UPSCALE_OFF;
-    const int need = mode >= RSX_VK_UPSCALE_DLAA ? RSX_VK_UPSCALE_CAP_DLSS : RSX_VK_UPSCALE_CAP_FSR;
-    return (g.r.upscaler_caps() & need) ? mode : RSX_VK_UPSCALE_OFF;
+    return (g.r.upscaler_caps() & rsx_vk_upscaler_cap(rsx_vk_mode_upscaler(mode))) ? mode : RSX_VK_UPSCALE_OFF;
 }
 
 void compute_scales(vk::scale2d& disp, vk::scale2d& rend, int mode)
@@ -1705,9 +1703,9 @@ extern "C" int rsx_vk_upscaler_caps(void)
     return g.r.upscaler_caps();
 }
 
-extern "C" const char* rsx_vk_upscaler_fsr_version(void)
+extern "C" const char* rsx_vk_upscaler_version(enum rsx_vk_upscaler upscaler)
 {
-    return g.r.upscaler_fsr_version();
+    return g.r.upscaler_version(upscaler);
 }
 
 extern "C" void rsx_vk_upscale_render_size(u32 display_w, u32 display_h, int mode, u32* out_w, u32* out_h)

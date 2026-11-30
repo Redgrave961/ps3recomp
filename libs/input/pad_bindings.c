@@ -74,6 +74,7 @@ static uint32_t s_version;
 static int s_kbm_last;
 static float s_travel;
 static int s_style;
+static int s_style_forced = PAD_STYLE_AUTO;
 static int s_capture = -1;
 static int s_capture_slot;
 static int s_armed;
@@ -152,25 +153,31 @@ const char* pad_input_name(int input)
 
 int pad_gamepad_style(void)
 {
-    return __atomic_load_n(&s_style, __ATOMIC_RELAXED);
+    const int forced = __atomic_load_n(&s_style_forced, __ATOMIC_RELAXED);
+    return forced != PAD_STYLE_AUTO ? forced : __atomic_load_n(&s_style, __ATOMIC_RELAXED);
+}
+
+void pad_force_gamepad_style(int style)
+{
+    __atomic_store_n(&s_style_forced, style, __ATOMIC_RELAXED);
 }
 
 void pad_gamepad_seen(int sdl_gamepad_type, int used)
 {
-    int style = 0;
+    int style = PAD_STYLE_PLAYSTATION;
     switch (sdl_gamepad_type) {
     case SDL_GAMEPAD_TYPE_STANDARD:
     case SDL_GAMEPAD_TYPE_XBOX360:
     case SDL_GAMEPAD_TYPE_XBOXONE:
     case SDL_GAMEPAD_TYPE_STEAM:
-        style = 1;
+        style = PAD_STYLE_XBOX;
         break;
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
     case SDL_GAMEPAD_TYPE_GAMECUBE:
-        style = 2;
+        style = PAD_STYLE_NINTENDO;
         break;
     default:
         break;

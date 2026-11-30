@@ -38,22 +38,15 @@ void rsx_vk_on_display_modes(void (*listener)(void));
 void rsx_vk_on_window_resize(void (*listener)(u32 w, u32 h));
 void rsx_vk_resize_window(u32 w, u32 h);
 
-enum rsx_vk_upscale {
-    RSX_VK_UPSCALE_OFF = 0,
-    RSX_VK_UPSCALE_FSR_NATIVE = 1,
-    RSX_VK_UPSCALE_FSR_QUALITY = 2,
-    RSX_VK_UPSCALE_FSR_BALANCED = 3,
-    RSX_VK_UPSCALE_FSR_PERFORMANCE = 4,
-    RSX_VK_UPSCALE_DLAA = 5,
-    RSX_VK_UPSCALE_DLSS_QUALITY = 6,
-    RSX_VK_UPSCALE_DLSS_BALANCED = 7,
-    RSX_VK_UPSCALE_DLSS_PERFORMANCE = 8,
-};
+enum rsx_vk_upscaler { RSX_VK_UPSCALER_NONE, RSX_VK_UPSCALER_FSR4, RSX_VK_UPSCALER_FSR3, RSX_VK_UPSCALER_DLSS, RSX_VK_UPSCALER_COUNT };
+enum rsx_vk_upscale_quality { RSX_VK_UPSCALE_NATIVE, RSX_VK_UPSCALE_QUALITY, RSX_VK_UPSCALE_BALANCED, RSX_VK_UPSCALE_PERFORMANCE };
 
-enum rsx_vk_upscale_cap {
-    RSX_VK_UPSCALE_CAP_FSR = 1,
-    RSX_VK_UPSCALE_CAP_DLSS = 2,
-};
+#define RSX_VK_UPSCALE_OFF 0
+#define RSX_VK_UPSCALE(upscaler, quality) ((int)(upscaler) << 2 | (int)(quality))
+
+static inline enum rsx_vk_upscaler rsx_vk_mode_upscaler(int mode) { return (enum rsx_vk_upscaler)(mode >> 2); }
+static inline enum rsx_vk_upscale_quality rsx_vk_mode_quality(int mode) { return (enum rsx_vk_upscale_quality)(mode & 3); }
+static inline int rsx_vk_upscaler_cap(enum rsx_vk_upscaler upscaler) { return upscaler ? 1 << (upscaler - 1) : 0; }
 
 typedef struct rsx_vk_upscale_frame {
     float inv_curr_vp[16];
@@ -76,7 +69,7 @@ void rsx_vk_set_upscaler(int mode);
 int  rsx_vk_upscaler_active(void);
 int  rsx_vk_upscale_next(void);
 int  rsx_vk_upscaler_caps(void);
-const char* rsx_vk_upscaler_fsr_version(void);
+const char* rsx_vk_upscaler_version(enum rsx_vk_upscaler upscaler);
 void rsx_vk_upscale_render_size(u32 display_w, u32 display_h, int mode, u32* out_w, u32* out_h);
 void rsx_vk_upscale_jitter(int mode, u32 render_w, u32 display_w, u32 frame_index, float* out_jx, float* out_jy);
 void rsx_vk_upscale_capture_velocity(int keep_copy);

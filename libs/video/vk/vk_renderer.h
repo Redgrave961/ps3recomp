@@ -171,7 +171,7 @@ public:
     int upscale_mode = RSX_VK_UPSCALE_OFF;
 
     int upscaler_caps() const { return m_upscaler.caps(); }
-    const char* upscaler_fsr_version() const { return m_upscaler.fsr_version(); }
+    const char* upscaler_version(rsx_vk_upscaler upscaler) const { return m_upscaler.version(upscaler); }
     void upscale_render_size(u32 dw, u32 dh, int mode, u32& rw, u32& rh) const { m_upscaler.render_size(dw, dh, mode, rw, rh); }
     bool upscaler_ready(int mode, u32 dw, u32 dh) { return m_upscaler.ready(mode, dw, dh); }
     void upscale_jitter(int mode, u32 rw, u32 dw, u32 frame_index, float& jx, float& jy) const { m_upscaler.jitter(mode, rw, dw, frame_index, jx, jy); }

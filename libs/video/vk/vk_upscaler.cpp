@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -31,7 +32,7 @@ namespace {
 namespace fs = std::filesystem;
 
 #ifdef _WIN32
-constexpr const char* k_ffx_module = "amd_fidelityfx_loader_vk.dll";
+constexpr const char* k_ffx_modules[] = { "amd_fidelityfx_loader_vk.dll" };
 constexpr const char* k_dlss_module = "nvngx_dlss.dll";
 
 void* lib_open(const fs::path& p) { return LoadLibraryExW(p.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH); }
@@ -47,7 +48,7 @@ fs::path exe_dir()
 
 enum ngx_slot : size_t { k_set_void = 0, k_set_i = 3, k_set_ui = 4, k_set_f = 6, k_get_void = 8, k_get_i = 11, k_get_ui = 12 };
 #else
-constexpr const char* k_ffx_module = "amd_fidelityfx_upscaler_vk.so";
+constexpr const char* k_ffx_modules[] = { "amd_fidelityfx_upscaler_vk.so", "amd_fidelityfx_fsr3_vk.so" };
 constexpr const char* k_dlss_module = "libnvidia-ngx-dlss.so";
 
 void* lib_open(const fs::path& p) { return dlopen(p.c_str(), RTLD_NOW | RTLD_LOCAL); }
@@ -171,20 +172,24 @@ struct ngx_paths {
     }
 };
 
-struct {
+struct ffx_api {
+    void* lib = nullptr;
     PfnFfxCreateContext create = nullptr;
     PfnFfxDestroyContext destroy = nullptr;
     PfnFfxQuery query = nullptr;
     PfnFfxDispatch dispatch = nullptr;
-    vk_device* device = nullptr;
-} g_ffx;
+};
 
+ffx_api g_ffx_api[std::size(k_ffx_modules)];
+vk_device* g_ffx_device = nullptr;
+
+const ffx_api& ffx_of(const upscaler::fsr_provider& p) { return g_ffx_api[p.api]; }
 std::atomic<bool> g_ffx_pipeline_failed{ false };
 
 VKAPI_ATTR VkResult VKAPI_CALL ffx_create_compute_pipelines(VkDevice dev, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* infos,
                                                             const VkAllocationCallbacks* alloc, VkPipeline* out)
 {
-    const std::shared_lock<std::shared_mutex> use(g_ffx.device->pipeline_cache_use);
+    const std::shared_lock<std::shared_mutex> use(g_ffx_device->pipeline_cache_use);
     const VkResult r = vk_pipelines_valid(dev, vkCreateComputePipelines(dev, cache, count, infos, alloc, out), count, out, alloc);
     if (r != VK_SUCCESS) {
         g_ffx_pipeline_failed.store(true, std::memory_order_relaxed);
@@ -222,19 +227,8 @@ float halton(uint32_t index, uint32_t base)
 
 float mode_ratio(int mode)
 {
-    switch (mode) {
-    case RSX_VK_UPSCALE_FSR_QUALITY:
-    case RSX_VK_UPSCALE_DLSS_QUALITY:
-        return 1.5f;
-    case RSX_VK_UPSCALE_FSR_BALANCED:
-    case RSX_VK_UPSCALE_DLSS_BALANCED:
-        return 1.7f;
-    case RSX_VK_UPSCALE_FSR_PERFORMANCE:
-    case RSX_VK_UPSCALE_DLSS_PERFORMANCE:
-        return 2.0f;
-    default:
-        return 1.0f;
-    }
+    constexpr float k_ratio[] = { 1.0f, 1.5f, 1.7f, 2.0f };
+    return mode == RSX_VK_UPSCALE_OFF ? 1.0f : k_ratio[rsx_vk_mode_quality(mode)];
 }
 
 VkExtent2D output_tier(uint32_t w, uint32_t h)
@@ -244,34 +238,28 @@ VkExtent2D output_tier(uint32_t w, uint32_t h)
     return { std::max(w, 7680u), std::max(h, 4320u) };
 }
 
-bool is_fsr_mode(int mode)
+bool is_fsr(rsx_vk_upscaler u)
 {
-    return mode >= RSX_VK_UPSCALE_FSR_NATIVE && mode <= RSX_VK_UPSCALE_FSR_PERFORMANCE;
+    return u == RSX_VK_UPSCALER_FSR4 || u == RSX_VK_UPSCALER_FSR3;
 }
 
 bool is_dlss_mode(int mode)
 {
-    return mode >= RSX_VK_UPSCALE_DLAA && mode <= RSX_VK_UPSCALE_DLSS_PERFORMANCE;
+    return rsx_vk_mode_upscaler(mode) == RSX_VK_UPSCALER_DLSS;
 }
 
 uint32_t fsr_quality_mode(int mode)
 {
-    switch (mode) {
-    case RSX_VK_UPSCALE_FSR_QUALITY: return FFX_UPSCALE_QUALITY_MODE_QUALITY;
-    case RSX_VK_UPSCALE_FSR_BALANCED: return FFX_UPSCALE_QUALITY_MODE_BALANCED;
-    case RSX_VK_UPSCALE_FSR_PERFORMANCE: return FFX_UPSCALE_QUALITY_MODE_PERFORMANCE;
-    default: return FFX_UPSCALE_QUALITY_MODE_NATIVEAA;
-    }
+    constexpr uint32_t k_quality[] = { FFX_UPSCALE_QUALITY_MODE_NATIVEAA, FFX_UPSCALE_QUALITY_MODE_QUALITY, FFX_UPSCALE_QUALITY_MODE_BALANCED,
+                                       FFX_UPSCALE_QUALITY_MODE_PERFORMANCE };
+    return k_quality[rsx_vk_mode_quality(mode)];
 }
 
 NVSDK_NGX_PerfQuality_Value dlss_quality_mode(int mode)
 {
-    switch (mode) {
-    case RSX_VK_UPSCALE_DLSS_QUALITY: return NVSDK_NGX_PerfQuality_Value_MaxQuality;
-    case RSX_VK_UPSCALE_DLSS_BALANCED: return NVSDK_NGX_PerfQuality_Value_Balanced;
-    case RSX_VK_UPSCALE_DLSS_PERFORMANCE: return NVSDK_NGX_PerfQuality_Value_MaxPerf;
-    default: return NVSDK_NGX_PerfQuality_Value_DLAA;
-    }
+    constexpr NVSDK_NGX_PerfQuality_Value k_quality[] = { NVSDK_NGX_PerfQuality_Value_DLAA, NVSDK_NGX_PerfQuality_Value_MaxQuality,
+                                                          NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxPerf };
+    return k_quality[rsx_vk_mode_quality(mode)];
 }
 
 bool dlss_optimal(NVSDK_NGX_Parameter* p, uint32_t display_w, uint32_t display_h, NVSDK_NGX_PerfQuality_Value quality, uint32_t& out_w,
@@ -321,8 +309,8 @@ FfxApiResource ffx_resource(const upscale_image& img, uint32_t usage, uint32_t s
     return r;
 }
 
-ffxReturnCode_t ffx_upscale(void* context, VkCommandBuffer cmd, const upscale_image& color, const upscale_image& depth, const upscale_image& mv,
-                            const upscale_image& output, const rsx_vk_upscale_frame& frame)
+ffxReturnCode_t ffx_upscale(const ffx_api& api, void* context, VkCommandBuffer cmd, const upscale_image& color, const upscale_image& depth,
+                            const upscale_image& mv, const upscale_image& output, const rsx_vk_upscale_frame& frame)
 {
     ffxDispatchDescUpscale dd{};
     dd.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
@@ -346,7 +334,7 @@ ffxReturnCode_t ffx_upscale(void* context, VkCommandBuffer cmd, const upscale_im
     dd.viewSpaceToMetersFactor = 0.02f;
     dd.flags = frame.hdr ? 0u : (uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
     ffxContext ctx = static_cast<ffxContext>(context);
-    return g_ffx.dispatch(&ctx, &dd.header);
+    return api.dispatch(&ctx, &dd.header);
 }
 
 }
@@ -449,42 +437,55 @@ void upscaler::destroy_image(work_image& img)
 
 bool upscaler::init_ffx()
 {
-    void* mod = open_bundled(k_ffx_module);
-    if (!mod) return false;
-    g_ffx.device = m_d;
+    g_ffx_device = m_d;
     VkDeviceContext dev_ctx{ m_d->dev, m_d->gpu, ffx_device_proc };
-    uint64_t count = 0;
-    ffxQueryDescGetVersions qv{};
-    qv.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
-    qv.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-    qv.device = &dev_ctx;
-    qv.outputCount = &count;
-    if (!load(mod, "ffxCreateContext", g_ffx.create) || !load(mod, "ffxDestroyContext", g_ffx.destroy) ||
-        !load(mod, "ffxQuery", g_ffx.query) || !load(mod, "ffxDispatch", g_ffx.dispatch) ||
-        g_ffx.query(nullptr, &qv.header) != FFX_API_RETURN_OK || count == 0) {
-        lib_close(mod);
-        return false;
+    for (size_t i = 0; i < std::size(k_ffx_modules); i++) {
+        ffx_api& api = g_ffx_api[i];
+        api.lib = open_bundled(k_ffx_modules[i]);
+        if (!api.lib) continue;
+        uint64_t count = 0;
+        ffxQueryDescGetVersions qv{};
+        qv.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
+        qv.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+        qv.device = &dev_ctx;
+        qv.outputCount = &count;
+        std::vector<uint64_t> ids;
+        std::vector<const char*> names;
+        if (load(api.lib, "ffxCreateContext", api.create) && load(api.lib, "ffxDestroyContext", api.destroy) &&
+            load(api.lib, "ffxQuery", api.query) && load(api.lib, "ffxDispatch", api.dispatch) &&
+            api.query(nullptr, &qv.header) == FFX_API_RETURN_OK && count) {
+            ids.resize((size_t)count);
+            names.resize((size_t)count);
+            qv.versionIds = ids.data();
+            qv.versionNames = names.data();
+            if (api.query(nullptr, &qv.header) != FFX_API_RETURN_OK) names.clear();
+        }
+        const char* newest = !names.empty() && names[0] ? std::strpbrk(names[0], "0123456789") : nullptr;
+        const int major = newest ? std::atoi(newest) : 0;
+        const rsx_vk_upscaler u = major == 4 ? RSX_VK_UPSCALER_FSR4 : major == 3 ? RSX_VK_UPSCALER_FSR3 : RSX_VK_UPSCALER_NONE;
+        if (u == RSX_VK_UPSCALER_NONE || m_fsr[u].api >= 0) {
+            lib_close(api.lib);
+            api = {};
+            continue;
+        }
+        m_fsr[u].api = (int)i;
+        std::snprintf(m_fsr[u].version, sizeof m_fsr[u].version, "%.*s", (int)std::strcspn(newest, " "), newest);
     }
-    std::vector<uint64_t> ids((size_t)count);
-    std::vector<const char*> names((size_t)count);
-    qv.versionIds = ids.data();
-    qv.versionNames = names.data();
-    if (g_ffx.query(nullptr, &qv.header) == FFX_API_RETURN_OK && names[0])
-        if (const char* v = std::strpbrk(names[0], "0123456789"))
-            std::snprintf(m_fsr_version, sizeof m_fsr_version, "%.*s", (int)std::strcspn(v, " "), v);
-    m_ffx_mod = mod;
-    return true;
+    return m_fsr[RSX_VK_UPSCALER_FSR4].api >= 0 || m_fsr[RSX_VK_UPSCALER_FSR3].api >= 0;
 }
 
 void upscaler::destroy_ffx_context()
 {
-    if (m_ffx_ctx) retire_async([ctx = static_cast<ffxContext>(m_ffx_ctx)]() mutable { g_ffx.destroy(&ctx, nullptr); });
+    if (m_ffx_ctx)
+        retire_async([api = &ffx_of(m_fsr[m_ffx_upscaler]), ctx = static_cast<ffxContext>(m_ffx_ctx)]() mutable { api->destroy(&ctx, nullptr); });
     m_ffx_ctx = nullptr;
+    m_ffx_upscaler = RSX_VK_UPSCALER_NONE;
     m_ffx_dw = m_ffx_dh = 0;
 }
 
-void* upscaler::create_ffx_context(uint32_t max_w, uint32_t max_h)
+void* upscaler::create_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t max_h)
 {
+    const ffx_api& api = ffx_of(m_fsr[u]);
     ffxCreateBackendVKDesc backend{};
     backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     backend.deviceContext.vkDevice = m_d->dev;
@@ -506,23 +507,23 @@ void* upscaler::create_ffx_context(uint32_t max_w, uint32_t max_h)
 
     ffxContext ctx = nullptr;
     g_ffx_pipeline_failed.store(false, std::memory_order_relaxed);
-    ffxReturnCode_t rc = g_ffx.create(&ctx, &desc.header, nullptr);
+    ffxReturnCode_t rc = api.create(&ctx, &desc.header, nullptr);
     if (rc != FFX_API_RETURN_OK || !ctx) {
         desc.header.pNext = &backend.header;
         g_ffx_pipeline_failed.store(false, std::memory_order_relaxed);
-        rc = g_ffx.create(&ctx, &desc.header, nullptr);
+        rc = api.create(&ctx, &desc.header, nullptr);
     }
     if (ctx && g_ffx_pipeline_failed.load(std::memory_order_relaxed)) {
-        g_ffx.destroy(&ctx, nullptr);
+        api.destroy(&ctx, nullptr);
         ctx = nullptr;
     }
     if (rc != FFX_API_RETURN_OK || !ctx) {
-        std::fprintf(stderr, "[vk] FSR context creation failed: code %d, output %ux%u\n", (int)rc, max_w, max_h);
+        std::fprintf(stderr, "[vk] FSR %s context creation failed: code %d, output %ux%u\n", m_fsr[u].version, (int)rc, max_w, max_h);
         return nullptr;
     }
     ffxQueryGetProviderVersion pv{};
     pv.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
-    if (g_ffx.query(&ctx, &pv.header) == FFX_API_RETURN_OK && pv.versionName)
+    if (api.query(&ctx, &pv.header) == FFX_API_RETURN_OK && pv.versionName)
         std::fprintf(stderr, "[vk] FSR %s context for %ux%u\n", pv.versionName, max_w, max_h);
     return ctx;
 }
@@ -564,7 +565,7 @@ bool upscaler::submit_once(const std::function<bool(VkCommandBuffer)>& record)
     return ok;
 }
 
-bool upscaler::warm_ffx(void* ctx, const prepared& key)
+bool upscaler::warm_ffx(rsx_vk_upscaler u, void* ctx, const prepared& key)
 {
     const VkExtent2D tier = output_tier(key.display_w, key.display_h);
     struct spec {
@@ -608,7 +609,7 @@ bool upscaler::warm_ffx(void* ctx, const prepared& key)
             frame.reset = 1;
             frame.hdr = 1;
             frame.dt_ms = 16.7f;
-            return ffx_upscale(ctx, cmd, { img[0].image, img[0].view, specs[0].format, specs[0].w, specs[0].h },
+            return ffx_upscale(ffx_of(m_fsr[u]), ctx, cmd, { img[0].image, img[0].view, specs[0].format, specs[0].w, specs[0].h },
                                { img[1].image, img[1].view, specs[1].format, specs[1].w, specs[1].h },
                                { img[2].image, img[2].view, specs[2].format, specs[2].w, specs[2].h },
                                { img[3].image, img[3].view, specs[3].format, specs[3].w, specs[3].h }, frame) == FFX_API_RETURN_OK;
@@ -617,12 +618,19 @@ bool upscaler::warm_ffx(void* ctx, const prepared& key)
     return ok;
 }
 
-bool upscaler::ensure_ffx_context(uint32_t max_w, uint32_t max_h)
+bool upscaler::ffx_live(rsx_vk_upscaler u, uint32_t display_w, uint32_t display_h) const
 {
-    if (m_ffx_ctx && m_ffx_dw == max_w && m_ffx_dh == max_h) return true;
+    const VkExtent2D tier = output_tier(display_w, display_h);
+    return m_ffx_ctx && m_ffx_upscaler == u && m_ffx_dw == tier.width && m_ffx_dh == tier.height;
+}
+
+bool upscaler::ensure_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t max_h)
+{
+    if (m_ffx_ctx && m_ffx_upscaler == u && m_ffx_dw == max_w && m_ffx_dh == max_h) return true;
     destroy_ffx_context();
-    m_ffx_ctx = create_ffx_context(max_w, max_h);
+    m_ffx_ctx = create_ffx_context(u, max_w, max_h);
     if (!m_ffx_ctx) return false;
+    m_ffx_upscaler = u;
     m_ffx_dw = max_w;
     m_ffx_dh = max_h;
     return true;
@@ -734,14 +742,20 @@ bool upscaler::create(vk_device& d, VkPipelineCache cache, const std::string& ca
 {
     m_d = &d;
     m_submitted = submitted;
-    init_ffx();
-    init_ngx(cache_path);
-    std::fprintf(stderr, "[vk] upscalers: FSR %s (%d), DLSS (%d)\n", m_fsr_version, m_ffx_mod != nullptr, m_ngx_mod != nullptr);
-    if ((m_ffx_mod || m_ngx_mod) && !init_mv_pipeline(cache)) {
+    const bool fsr = init_ffx();
+    const bool dlss = init_ngx(cache_path);
+    const fsr_provider& fsr4 = m_fsr[RSX_VK_UPSCALER_FSR4];
+    const fsr_provider& fsr3 = m_fsr[RSX_VK_UPSCALER_FSR3];
+    std::fprintf(stderr, "[vk] upscalers: FSR 4 %s, FSR 3 %s, DLSS %s\n", fsr4.api >= 0 ? fsr4.version : "unavailable",
+                 fsr3.api >= 0 ? fsr3.version : "unavailable", dlss ? "available" : "unavailable");
+    if ((fsr || dlss) && !init_mv_pipeline(cache)) {
         destroy();
         return false;
     }
-    m_caps.store((m_ffx_mod ? RSX_VK_UPSCALE_CAP_FSR : 0) | (m_ngx_mod ? RSX_VK_UPSCALE_CAP_DLSS : 0), std::memory_order_release);
+    int caps = dlss ? rsx_vk_upscaler_cap(RSX_VK_UPSCALER_DLSS) : 0;
+    for (const rsx_vk_upscaler u : { RSX_VK_UPSCALER_FSR4, RSX_VK_UPSCALER_FSR3 })
+        if (m_fsr[u].api >= 0) caps |= rsx_vk_upscaler_cap(u);
+    m_caps.store(caps, std::memory_order_release);
     return true;
 }
 
@@ -750,17 +764,28 @@ void upscaler::join_prep()
     if (m_prep_thread.joinable()) m_prep_thread.join();
 }
 
-void upscaler::release_ffx()
+void upscaler::release_upscaler(rsx_vk_upscaler u)
+{
+    if (u == RSX_VK_UPSCALER_DLSS) {
+        std::fprintf(stderr, "[vk] DLSS unavailable on this device, disabling it\n");
+        release_ngx();
+    } else {
+        std::fprintf(stderr, "[vk] FSR %s unavailable on this device, disabling it\n", m_fsr[u].version);
+        release_ffx(u);
+    }
+}
+
+void upscaler::release_ffx(rsx_vk_upscaler u)
 {
     join_prep();
-    m_caps.fetch_and(~RSX_VK_UPSCALE_CAP_FSR, std::memory_order_acq_rel);
-    destroy_ffx_context();
+    m_caps.fetch_and(~rsx_vk_upscaler_cap(u), std::memory_order_acq_rel);
+    if (m_ffx_upscaler == u) destroy_ffx_context();
 }
 
 void upscaler::release_ngx()
 {
     join_prep();
-    m_caps.fetch_and(~RSX_VK_UPSCALE_CAP_DLSS, std::memory_order_acq_rel);
+    m_caps.fetch_and(~rsx_vk_upscaler_cap(RSX_VK_UPSCALER_DLSS), std::memory_order_acq_rel);
     destroy_ngx_feature();
     if (m_ngx_mod)
         retire([this, params = static_cast<NVSDK_NGX_Parameter*>(m_ngx_params), aux = static_cast<NVSDK_NGX_Parameter*>(m_ngx_aux)] {
@@ -779,7 +804,7 @@ void upscaler::release_ngx()
 
 void upscaler::release_unused(int mode)
 {
-    if (!is_fsr_mode(mode)) destroy_ffx_context();
+    if (m_ffx_upscaler != rsx_vk_mode_upscaler(mode)) destroy_ffx_context();
     if (!is_dlss_mode(mode)) destroy_ngx_feature();
     if (mode == RSX_VK_UPSCALE_OFF) {
         destroy_image(m_mv);
@@ -791,23 +816,18 @@ void upscaler::destroy()
 {
     if (!m_d) return;
     join_prep();
-    if (m_prep_done.handle) {
-        if (is_fsr_mode(m_prep_done.mode)) {
-            ffxContext ctx = static_cast<ffxContext>(m_prep_done.handle);
-            g_ffx.destroy(&ctx, nullptr);
-        } else {
-            g_ngx.release(static_cast<NVSDK_NGX_Handle*>(m_prep_done.handle));
-        }
-        m_prep_done = {};
-    }
-    release_ffx();
+    destroy_prepared();
+    for (const rsx_vk_upscaler u : { RSX_VK_UPSCALER_FSR4, RSX_VK_UPSCALER_FSR3 }) release_ffx(u);
     release_ngx();
     destroy_image(m_mv);
     destroy_image(m_alpha);
     collect(UINT64_MAX);
     join_prep();
-    if (m_ffx_mod) lib_close(m_ffx_mod);
-    m_ffx_mod = nullptr;
+    for (ffx_api& api : g_ffx_api) {
+        if (api.lib) lib_close(api.lib);
+        api = {};
+    }
+    m_fsr = {};
     if (m_mv_pipe) vkDestroyPipeline(m_d->dev, m_mv_pipe, nullptr);
     if (m_alpha_pipe) vkDestroyPipeline(m_d->dev, m_alpha_pipe, nullptr);
     m_alpha_pipe = VK_NULL_HANDLE;
@@ -823,7 +843,8 @@ void upscaler::destroy()
 
 void upscaler::render_size(uint32_t display_w, uint32_t display_h, int mode, uint32_t& out_w, uint32_t& out_h) const
 {
-    if (is_fsr_mode(mode) && (caps() & RSX_VK_UPSCALE_CAP_FSR)) {
+    const rsx_vk_upscaler u = rsx_vk_mode_upscaler(mode);
+    if (is_fsr(u) && (caps() & rsx_vk_upscaler_cap(u))) {
         uint32_t rw = 0, rh = 0;
         ffxQueryDescUpscaleGetRenderResolutionFromQualityMode q{};
         q.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETRENDERRESOLUTIONFROMQUALITYMODE;
@@ -832,13 +853,13 @@ void upscaler::render_size(uint32_t display_w, uint32_t display_h, int mode, uin
         q.qualityMode = fsr_quality_mode(mode);
         q.pOutRenderWidth = &rw;
         q.pOutRenderHeight = &rh;
-        if (g_ffx.query(nullptr, &q.header) == FFX_API_RETURN_OK && rw && rh) {
+        if (ffx_of(m_fsr[u]).query(nullptr, &q.header) == FFX_API_RETURN_OK && rw && rh) {
             out_w = rw;
             out_h = rh;
             return;
         }
     }
-    if (is_dlss_mode(mode) && mode != RSX_VK_UPSCALE_DLAA && (caps() & RSX_VK_UPSCALE_CAP_DLSS)) {
+    if (u == RSX_VK_UPSCALER_DLSS && rsx_vk_mode_quality(mode) != RSX_VK_UPSCALE_NATIVE && (caps() & rsx_vk_upscaler_cap(u))) {
         {
             std::lock_guard<std::mutex> hold(m_dlss_sizes_lock);
             for (const std::array<uint32_t, 5>& e : m_dlss_sizes)
@@ -873,14 +894,15 @@ void upscaler::jitter(int mode, uint32_t render_w, uint32_t display_w, uint32_t 
         out_jx = out_jy = 0.f;
         return;
     }
-    if (is_fsr_mode(mode) && (caps() & RSX_VK_UPSCALE_CAP_FSR)) {
+    const rsx_vk_upscaler u = rsx_vk_mode_upscaler(mode);
+    if (is_fsr(u) && (caps() & rsx_vk_upscaler_cap(u))) {
         int32_t phase_count = 0;
         ffxQueryDescUpscaleGetJitterPhaseCount qp{};
         qp.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
         qp.renderWidth = render_w;
         qp.displayWidth = display_w;
         qp.pOutPhaseCount = &phase_count;
-        if (g_ffx.query(nullptr, &qp.header) == FFX_API_RETURN_OK && phase_count > 0) {
+        if (ffx_of(m_fsr[u]).query(nullptr, &qp.header) == FFX_API_RETURN_OK && phase_count > 0) {
             float jx = 0.f, jy = 0.f;
             ffxQueryDescUpscaleGetJitterOffset qo{};
             qo.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTEROFFSET;
@@ -888,7 +910,7 @@ void upscaler::jitter(int mode, uint32_t render_w, uint32_t display_w, uint32_t 
             qo.phaseCount = phase_count;
             qo.pOutX = &jx;
             qo.pOutY = &jy;
-            if (g_ffx.query(nullptr, &qo.header) == FFX_API_RETURN_OK) {
+            if (ffx_of(m_fsr[u]).query(nullptr, &qo.header) == FFX_API_RETURN_OK) {
                 out_jx = jx;
                 out_jy = jy;
                 return;
@@ -916,10 +938,11 @@ void upscaler::prepare(prepared key)
     m_prep_busy.store(true, std::memory_order_relaxed);
     m_prep_thread = std::thread([this, key] {
         prepared done = key;
-        if (is_fsr_mode(key.mode)) {
+        const rsx_vk_upscaler u = rsx_vk_mode_upscaler(key.mode);
+        if (is_fsr(u)) {
             const VkExtent2D tier = output_tier(key.display_w, key.display_h);
-            done.handle = create_ffx_context(tier.width, tier.height);
-            if (done.handle && !warm_ffx(done.handle, key)) std::fprintf(stderr, "[vk] FSR warm-up dispatch failed\n");
+            done.handle = create_ffx_context(u, tier.width, tier.height);
+            if (done.handle && !warm_ffx(u, done.handle, key)) std::fprintf(stderr, "[vk] FSR %s warm-up dispatch failed\n", m_fsr[u].version);
         } else {
             submit_once([&](VkCommandBuffer cmd) { return (done.handle = create_ngx_feature(cmd, key)) != nullptr; });
         }
@@ -929,22 +952,35 @@ void upscaler::prepare(prepared key)
     });
 }
 
+void upscaler::destroy_prepared()
+{
+    if (!m_prep_done.handle) return;
+    const rsx_vk_upscaler u = rsx_vk_mode_upscaler(m_prep_done.mode);
+    if (is_fsr(u)) {
+        ffxContext ctx = static_cast<ffxContext>(m_prep_done.handle);
+        ffx_of(m_fsr[u]).destroy(&ctx, nullptr);
+    } else {
+        g_ngx.release(static_cast<NVSDK_NGX_Handle*>(m_prep_done.handle));
+    }
+    m_prep_done = {};
+}
+
 bool upscaler::ready(int mode, uint32_t display_w, uint32_t display_h)
 {
-    const bool fsr = is_fsr_mode(mode) && (caps() & RSX_VK_UPSCALE_CAP_FSR);
-    const bool dlss = is_dlss_mode(mode) && (caps() & RSX_VK_UPSCALE_CAP_DLSS);
-    if (!fsr && !dlss) return mode == RSX_VK_UPSCALE_OFF;
+    const rsx_vk_upscaler u = rsx_vk_mode_upscaler(mode);
+    if (!(caps() & rsx_vk_upscaler_cap(u))) return mode == RSX_VK_UPSCALE_OFF;
     const prepared key = key_for(mode, display_w, display_h);
-    const VkExtent2D tier = output_tier(display_w, display_h);
-    const auto live = [&] { return fsr ? (m_ffx_ctx && m_ffx_dw == tier.width && m_ffx_dh == tier.height) : (m_ngx_handle && m_ngx_key == key); };
+    const auto live = [&] { return is_fsr(u) ? ffx_live(u, display_w, display_h) : (m_ngx_handle && m_ngx_key == key); };
     if (live()) return true;
     if (m_prep_busy.load(std::memory_order_acquire)) return false;
     join_prep();
     if (m_prep_done.handle) {
-        if (is_fsr_mode(m_prep_done.mode)) {
+        const rsx_vk_upscaler done = rsx_vk_mode_upscaler(m_prep_done.mode);
+        if (is_fsr(done)) {
             const VkExtent2D t = output_tier(m_prep_done.display_w, m_prep_done.display_h);
             destroy_ffx_context();
             m_ffx_ctx = m_prep_done.handle;
+            m_ffx_upscaler = done;
             m_ffx_dw = t.width;
             m_ffx_dh = t.height;
         } else {
@@ -956,10 +992,8 @@ bool upscaler::ready(int mode, uint32_t display_w, uint32_t display_h)
         m_prep_done = {};
         if (live()) return true;
     } else if (m_prep_failed && m_prep_key == key) {
-        std::fprintf(stderr, "[vk] %s unavailable on this device, disabling it\n", fsr ? "FSR" : "DLSS");
         m_prep_failed = false;
-        if (fsr) release_ffx();
-        else release_ngx();
+        release_upscaler(u);
         return false;
     }
     prepare(key);
@@ -970,15 +1004,13 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
                         const upscale_image& output, const rsx_vk_upscale_frame& frame)
 {
     const uint32_t render_w = color.width, render_h = color.height, display_w = output.width, display_h = output.height;
-    const bool fsr = is_fsr_mode(mode) && (caps() & RSX_VK_UPSCALE_CAP_FSR);
-    const bool dlss = is_dlss_mode(mode) && (caps() & RSX_VK_UPSCALE_CAP_DLSS);
+    const rsx_vk_upscaler u = rsx_vk_mode_upscaler(mode);
+    const bool fsr = is_fsr(u);
     const VkExtent2D tier = output_tier(display_w, display_h);
-    if (!m_mv_pipe || !(fsr || dlss) || !ensure_image(m_mv, VK_FORMAT_R16G16_SFLOAT, tier.width, tier.height)) return false;
-    if (fsr ? !ensure_ffx_context(tier.width, tier.height)
+    if (!m_mv_pipe || !(caps() & rsx_vk_upscaler_cap(u)) || !ensure_image(m_mv, VK_FORMAT_R16G16_SFLOAT, tier.width, tier.height)) return false;
+    if (fsr ? !ensure_ffx_context(u, tier.width, tier.height)
             : !ensure_ngx_feature(cmd, { mode, render_w, render_h, display_w, display_h, nullptr })) {
-        std::fprintf(stderr, "[vk] %s unavailable on this device, disabling it\n", fsr ? "FSR" : "DLSS");
-        if (fsr) release_ffx();
-        else release_ngx();
+        release_upscaler(u);
         return false;
     }
 
@@ -1027,12 +1059,12 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
         target = { m_alpha.image, m_alpha.view, VK_FORMAT_R16G16B16A16_SFLOAT, display_w, display_h };
     }
     if (fsr) {
-        if (ffx_upscale(m_ffx_ctx, cmd, color, depth, mv, target, frame) == FFX_API_RETURN_OK) {
+        if (ffx_upscale(ffx_of(m_fsr[u]), m_ffx_ctx, cmd, color, depth, mv, target, frame) == FFX_API_RETURN_OK) {
             if (keep_alpha) merge_alpha(cmd, color, output, frame);
             return true;
         }
-        std::fprintf(stderr, "[vk] FSR dispatch rejected, disabling it\n");
-        release_ffx();
+        std::fprintf(stderr, "[vk] FSR %s dispatch rejected, disabling it\n", m_fsr[u].version);
+        release_ffx(u);
         return false;
     }
 

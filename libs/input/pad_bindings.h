@@ -31,7 +31,9 @@ uint32_t pad_bindings_version(void);
 int pad_binding(int action, int slot);
 const char* pad_input_name(int input);
 
+enum pad_style { PAD_STYLE_AUTO = -1, PAD_STYLE_PLAYSTATION, PAD_STYLE_XBOX, PAD_STYLE_NINTENDO };
 int pad_gamepad_style(void);
+void pad_force_gamepad_style(int style);
 int pad_menu_active(void);
 int pad_prompt_input(int action, int menu);
 

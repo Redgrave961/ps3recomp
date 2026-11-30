@@ -648,7 +648,10 @@ VkPipeline pipelines::create_pipeline(VkGraphicsPipelineCreateInfo pi) const
     const compile_guard guard;
     const VkResult r = vk_create_pipeline(*m_d, m_cache, pi, p);
     if (r == VK_ERROR_DEVICE_LOST) vk_fatal(*m_d, r, "vkCreateGraphicsPipelines");
-    if (r != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (r != VK_SUCCESS) {
+        std::fprintf(stderr, "[vk] the graphics driver could not build a pipeline (%d); its draws are skipped\n", (int)r);
+        return VK_NULL_HANDLE;
+    }
     if (!(feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT))
         m_cache_dirty.store(true, std::memory_order_relaxed);
     return p;
@@ -848,7 +851,6 @@ VkPipeline pipelines::get(const pipeline_key& key, const shader& vs, const shade
     }
     const bool direct_lto = m_libraries && g_replay;
     const VkPipeline p = !m_libraries ? monolithic(k, vs, fs) : link(k, vs, fs, direct_lto);
-    if (!p) std::fprintf(stderr, "[vk] pipeline creation failed\n");
     e->fast = (m_libraries && !direct_lto) ? p : VK_NULL_HANDLE;
     e->pipe.store(p, std::memory_order_release);
     e->done.store(true, std::memory_order_release);
