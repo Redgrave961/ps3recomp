@@ -114,7 +114,7 @@ VkPipeline rcas::pipeline_for(VkFormat format)
     gi.pDynamicState = &dy;
     gi.layout = m_layout;
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(m_d->dev, m_cache, 1, &gi, nullptr, &pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (vk_create_pipeline(*m_d, m_cache, gi, pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
     m_pipes.emplace_back(format, pipe);
     return pipe;
 }

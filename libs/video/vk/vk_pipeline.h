@@ -63,7 +63,7 @@ struct shader {
 class pipelines {
 public:
     bool create(vk_device& d, const std::string& cache_path);
-    void save_cache();
+    void save_cache(bool wait);
     void precompile(shader_cache& shaders);
     VkPipelineLayout layout() const { return m_layout; }
     VkPipelineCache cache() const { return m_cache; }

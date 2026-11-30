@@ -9,7 +9,22 @@
 
 #define PS3_AES_TARGET __attribute__((target("aes,sse4.1")))
 
-typedef struct { __m128i e[15], d[15]; int rounds; } ps3_aes_key;
+typedef struct {
+    union { __m128i e[15]; uint32_t ew[60]; };
+    union { __m128i d[15]; uint32_t dw[60]; };
+    int rounds;
+} ps3_aes_key;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern int ps3_aes_hw;
+void ps3_aes_soft_init(ps3_aes_key* k, const uint8_t* key, int rounds);
+__m128i ps3_aes_soft_enc(const ps3_aes_key* k, __m128i x);
+__m128i ps3_aes_soft_dec(const ps3_aes_key* k, __m128i x);
+#ifdef __cplusplus
+}
+#endif
 
 #define PS3_AES_EXPAND(a, t) do { __m128i p_ = (a); p_ = _mm_xor_si128(p_, _mm_slli_si128(p_, 4)); \
     p_ = _mm_xor_si128(p_, _mm_slli_si128(p_, 4)); (a) = _mm_xor_si128(_mm_xor_si128(p_, _mm_slli_si128(p_, 4)), (t)); } while (0)
@@ -28,6 +43,10 @@ PS3_AES_TARGET static inline void ps3_aes_finish(ps3_aes_key* k)
 
 PS3_AES_TARGET static inline void ps3_aes128_init(ps3_aes_key* k, const uint8_t key[16])
 {
+    if (!ps3_aes_hw) {
+        ps3_aes_soft_init(k, key, 10);
+        return;
+    }
     k->rounds = 10;
     k->e[0] = _mm_loadu_si128((const __m128i*)key);
     PS3_AES128_STEP(k, 1, 0x01); PS3_AES128_STEP(k, 2, 0x02); PS3_AES128_STEP(k, 3, 0x04); PS3_AES128_STEP(k, 4, 0x08);
@@ -38,6 +57,10 @@ PS3_AES_TARGET static inline void ps3_aes128_init(ps3_aes_key* k, const uint8_t 
 
 PS3_AES_TARGET static inline void ps3_aes256_init(ps3_aes_key* k, const uint8_t key[32])
 {
+    if (!ps3_aes_hw) {
+        ps3_aes_soft_init(k, key, 14);
+        return;
+    }
     k->rounds = 14;
     k->e[0] = _mm_loadu_si128((const __m128i*)key);
     k->e[1] = _mm_loadu_si128((const __m128i*)(key + 16));
@@ -53,6 +76,7 @@ PS3_AES_TARGET static inline void ps3_aes256_init(ps3_aes_key* k, const uint8_t 
 
 PS3_AES_TARGET static inline __m128i ps3_aes_enc(const ps3_aes_key* k, __m128i x)
 {
+    if (!ps3_aes_hw) return ps3_aes_soft_enc(k, x);
     x = _mm_xor_si128(x, k->e[0]);
     for (int i = 1; i < k->rounds; i++) x = _mm_aesenc_si128(x, k->e[i]);
     return _mm_aesenclast_si128(x, k->e[k->rounds]);
@@ -60,6 +84,7 @@ PS3_AES_TARGET static inline __m128i ps3_aes_enc(const ps3_aes_key* k, __m128i x
 
 PS3_AES_TARGET static inline __m128i ps3_aes_dec(const ps3_aes_key* k, __m128i x)
 {
+    if (!ps3_aes_hw) return ps3_aes_soft_dec(k, x);
     x = _mm_xor_si128(x, k->d[0]);
     for (int i = 1; i < k->rounds; i++) x = _mm_aesdec_si128(x, k->d[i]);
     return _mm_aesdeclast_si128(x, k->d[k->rounds]);

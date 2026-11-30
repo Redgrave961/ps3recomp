@@ -337,10 +337,10 @@ void pipelines::save_cache_periodic()
         std::unique_lock<std::mutex> hold(m_save_lock, std::try_to_lock);
         if (!hold.owns_lock() || std::chrono::steady_clock::now() - m_saved < std::chrono::seconds(30)) return;
     }
-    save_cache();
+    save_cache(false);
 }
 
-void pipelines::save_cache()
+void pipelines::save_cache(bool wait)
 {
     if (g_dropped.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> hold(m_save_lock);
@@ -352,15 +352,20 @@ void pipelines::save_cache()
     m_saved = std::chrono::steady_clock::now();
     std::vector<uint8_t> blob;
     VkResult res = VK_INCOMPLETE;
-    for (int tries = 0; tries < 4 && res == VK_INCOMPLETE; tries++) {
-        size_t n = 0;
-        if (vkGetPipelineCacheData(m_d->dev, m_cache, &n, nullptr) != VK_SUCCESS || !n) {
-            m_cache_dirty.store(true, std::memory_order_relaxed);
-            return;
+    {
+        std::unique_lock<std::shared_mutex> use(m_d->pipeline_cache_use, std::defer_lock);
+        if (wait) use.lock();
+        else if (!use.try_lock()) res = VK_NOT_READY;
+        for (int tries = 0; tries < 4 && res == VK_INCOMPLETE; tries++) {
+            size_t n = 0;
+            if (vkGetPipelineCacheData(m_d->dev, m_cache, &n, nullptr) != VK_SUCCESS || !n) {
+                res = VK_ERROR_UNKNOWN;
+                break;
+            }
+            blob.resize(n);
+            res = vkGetPipelineCacheData(m_d->dev, m_cache, &n, blob.data());
+            if (res == VK_SUCCESS) blob.resize(n);
         }
-        blob.resize(n);
-        res = vkGetPipelineCacheData(m_d->dev, m_cache, &n, blob.data());
-        if (res == VK_SUCCESS) blob.resize(n);
     }
     if (res != VK_SUCCESS || blob.empty()) {
         m_cache_dirty.store(true, std::memory_order_relaxed);
@@ -641,7 +646,7 @@ VkPipeline pipelines::create_pipeline(VkGraphicsPipelineCreateInfo pi) const
     pi.pNext = &fi;
     VkPipeline p = VK_NULL_HANDLE;
     const compile_guard guard;
-    const VkResult r = vkCreateGraphicsPipelines(m_d->dev, m_cache, 1, &pi, nullptr, &p);
+    const VkResult r = vk_create_pipeline(*m_d, m_cache, pi, p);
     if (r == VK_ERROR_DEVICE_LOST) vk_fatal(*m_d, r, "vkCreateGraphicsPipelines");
     if (r != VK_SUCCESS) return VK_NULL_HANDLE;
     if (!(feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT))

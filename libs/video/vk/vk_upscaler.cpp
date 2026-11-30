@@ -2,6 +2,7 @@
 #include "../rsx_spirv.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -175,7 +176,28 @@ struct {
     PfnFfxDestroyContext destroy = nullptr;
     PfnFfxQuery query = nullptr;
     PfnFfxDispatch dispatch = nullptr;
+    vk_device* device = nullptr;
 } g_ffx;
+
+std::atomic<bool> g_ffx_pipeline_failed{ false };
+
+VKAPI_ATTR VkResult VKAPI_CALL ffx_create_compute_pipelines(VkDevice dev, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* infos,
+                                                            const VkAllocationCallbacks* alloc, VkPipeline* out)
+{
+    const std::shared_lock<std::shared_mutex> use(g_ffx.device->pipeline_cache_use);
+    const VkResult r = vk_pipelines_valid(dev, vkCreateComputePipelines(dev, cache, count, infos, alloc, out), count, out, alloc);
+    if (r != VK_SUCCESS) {
+        g_ffx_pipeline_failed.store(true, std::memory_order_relaxed);
+        std::fprintf(stderr, "[vk] FSR: the graphics driver could not build compute shader '%s' (%d)\n", count ? infos[0].stage.pName : "", (int)r);
+    }
+    return r;
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL ffx_device_proc(VkDevice dev, const char* name)
+{
+    if (!std::strcmp(name, "vkCreateComputePipelines")) return reinterpret_cast<PFN_vkVoidFunction>(&ffx_create_compute_pipelines);
+    return vkGetDeviceProcAddr(dev, name);
+}
 
 struct {
     ngx_init_fn init = nullptr;
@@ -462,7 +484,7 @@ bool upscaler::init_mv_pipeline(VkPipelineCache cache)
     VkComputePipelineCreateInfo ci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
     ci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main" };
     ci.layout = m_mv_layout;
-    r = vkCreateComputePipelines(m_d->dev, cache, 1, &ci, nullptr, &m_mv_pipe);
+    r = vk_create_pipeline(*m_d, cache, ci, m_mv_pipe);
     vkDestroyShaderModule(m_d->dev, mod, nullptr);
     VK_TRY(r);
 
@@ -477,7 +499,7 @@ bool upscaler::init_mv_pipeline(VkPipelineCache cache)
     rsx_spv_blob_free(&blob);
     VK_TRY(r);
     ci.stage.module = mod;
-    r = vkCreateComputePipelines(m_d->dev, cache, 1, &ci, nullptr, &m_alpha_pipe);
+    r = vk_create_pipeline(*m_d, cache, ci, m_alpha_pipe);
     vkDestroyShaderModule(m_d->dev, mod, nullptr);
     VK_TRY(r);
     return true;
@@ -531,7 +553,8 @@ bool upscaler::init_ffx()
 {
     void* mod = open_bundled(k_ffx_module);
     if (!mod) return false;
-    VkDeviceContext dev_ctx{ m_d->dev, m_d->gpu, vkGetDeviceProcAddr };
+    g_ffx.device = m_d;
+    VkDeviceContext dev_ctx{ m_d->dev, m_d->gpu, ffx_device_proc };
     uint64_t count = 0;
     ffxQueryDescGetVersions qv{};
     qv.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
@@ -568,7 +591,7 @@ void* upscaler::create_ffx_context(uint32_t max_w, uint32_t max_h)
     backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     backend.deviceContext.vkDevice = m_d->dev;
     backend.deviceContext.vkPhysicalDevice = m_d->gpu;
-    backend.deviceContext.vkDeviceProcAddr = vkGetDeviceProcAddr;
+    backend.deviceContext.vkDeviceProcAddr = ffx_device_proc;
 
     ffxCreateContextDescUpscaleVersion ver{};
     ver.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
@@ -584,10 +607,16 @@ void* upscaler::create_ffx_context(uint32_t max_w, uint32_t max_h)
     desc.maxUpscaleSize = { max_w, max_h };
 
     ffxContext ctx = nullptr;
+    g_ffx_pipeline_failed.store(false, std::memory_order_relaxed);
     ffxReturnCode_t rc = g_ffx.create(&ctx, &desc.header, nullptr);
     if (rc != FFX_API_RETURN_OK || !ctx) {
         desc.header.pNext = &backend.header;
+        g_ffx_pipeline_failed.store(false, std::memory_order_relaxed);
         rc = g_ffx.create(&ctx, &desc.header, nullptr);
+    }
+    if (ctx && g_ffx_pipeline_failed.load(std::memory_order_relaxed)) {
+        g_ffx.destroy(&ctx, nullptr);
+        ctx = nullptr;
     }
     if (rc != FFX_API_RETURN_OK || !ctx) {
         std::fprintf(stderr, "[vk] FSR context creation failed: code %d, output %ux%u\n", (int)rc, max_w, max_h);

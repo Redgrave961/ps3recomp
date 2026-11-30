@@ -443,3 +443,27 @@ void vk_submit(vk_device& d, const VkSubmitInfo2& submit)
     }
     vk_must(d, r, "vkQueueSubmit2");
 }
+
+VkResult vk_pipelines_valid(VkDevice dev, VkResult result, uint32_t count, VkPipeline* pipelines, const VkAllocationCallbacks* alloc)
+{
+    if (result != VK_SUCCESS || std::all_of(pipelines, pipelines + count, [](VkPipeline p) { return p != VK_NULL_HANDLE; })) return result;
+    for (uint32_t i = 0; i < count; i++) {
+        if (pipelines[i]) vkDestroyPipeline(dev, pipelines[i], alloc);
+        pipelines[i] = VK_NULL_HANDLE;
+    }
+    return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+VkResult vk_create_pipeline(vk_device& d, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& ci, VkPipeline& out)
+{
+    const std::shared_lock<std::shared_mutex> use(d.pipeline_cache_use);
+    out = VK_NULL_HANDLE;
+    return vk_pipelines_valid(d.dev, vkCreateGraphicsPipelines(d.dev, cache, 1, &ci, nullptr, &out), 1, &out, nullptr);
+}
+
+VkResult vk_create_pipeline(vk_device& d, VkPipelineCache cache, const VkComputePipelineCreateInfo& ci, VkPipeline& out)
+{
+    const std::shared_lock<std::shared_mutex> use(d.pipeline_cache_use);
+    out = VK_NULL_HANDLE;
+    return vk_pipelines_valid(d.dev, vkCreateComputePipelines(d.dev, cache, 1, &ci, nullptr, &out), 1, &out, nullptr);
+}

@@ -50,7 +50,7 @@ bool downscale::create(vk_device& d, VkPipelineCache cache)
     ci.stage.module = mod;
     ci.stage.pName = "main";
     ci.layout = m_layout;
-    r = vkCreateComputePipelines(d.dev, m_cache, 1, &ci, nullptr, &m_pipe);
+    r = vk_create_pipeline(d, m_cache, ci, m_pipe);
     vkDestroyShaderModule(d.dev, mod, nullptr);
     VK_TRY(r);
 
@@ -147,7 +147,7 @@ VkPipeline downscale::pipeline_for(VkFormat format, uint32_t scale)
     gi.pDynamicState = &dy;
     gi.layout = m_gfx_layout;
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(m_d->dev, m_cache, 1, &gi, nullptr, &pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (vk_create_pipeline(*m_d, m_cache, gi, pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
     m_gfx_pipes.push_back({ format, scale, pipe });
     return pipe;
 }

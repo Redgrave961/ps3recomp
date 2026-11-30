@@ -58,7 +58,7 @@ void img_barriers(VkCommandBuffer cmd, const VkImageMemoryBarrier2* barriers, ui
     vkCmdPipelineBarrier2(cmd, &dep);
 }
 
-VkPipeline make_pipeline(VkDevice dev, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs,
+VkPipeline make_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs,
                          VkFormat color_fmt, VkFormat stencil_fmt, bool stencil_write, bool stencil_test)
 {
     VkPipelineShaderStageCreateInfo stages[2]{};
@@ -136,7 +136,7 @@ VkPipeline make_pipeline(VkDevice dev, VkPipelineCache cache, VkPipelineLayout l
     gi.layout = layout;
 
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(dev, cache, 1, &gi, nullptr, &pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (vk_create_pipeline(d, cache, gi, pipe) != VK_SUCCESS) return VK_NULL_HANDLE;
     return pipe;
 }
 
@@ -165,7 +165,7 @@ bool smaa::create_downscale()
                 vkGetPhysicalDeviceFormatProperties(m_d->gpu, k_down_formats[f], &fp);
                 const bool ten = k_down_formats[f] == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || k_down_formats[f] == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
                 if (ten != (ten_bit != 0) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) continue;
-                m_pipe_down[f][mode] = make_pipeline(m_d->dev, m_cache, m_layout, vs, fs, k_down_formats[f], VK_FORMAT_UNDEFINED, false, false);
+                m_pipe_down[f][mode] = make_pipeline(*m_d, m_cache, m_layout, vs, fs, k_down_formats[f], VK_FORMAT_UNDEFINED, false, false);
                 ok = m_pipe_down[f][mode] != VK_NULL_HANDLE;
             }
             if (fs) vkDestroyShaderModule(m_d->dev, fs, nullptr);
@@ -279,9 +279,9 @@ bool smaa::create(vk_device& d, VkPipelineCache cache)
         return false;
     }
 
-    m_pipe_edge = make_pipeline(d.dev, m_cache, m_layout, m_edge_vs, m_edge_fs,
+    m_pipe_edge = make_pipeline(d, m_cache, m_layout, m_edge_vs, m_edge_fs,
                                 VK_FORMAT_R8G8_UNORM, m_stencil_format, true, false);
-    m_pipe_weight = make_pipeline(d.dev, m_cache, m_layout, m_weight_vs, m_weight_fs,
+    m_pipe_weight = make_pipeline(d, m_cache, m_layout, m_weight_vs, m_weight_fs,
                                   VK_FORMAT_R8G8B8A8_UNORM, m_stencil_format, false, true);
     if (!m_pipe_edge || !m_pipe_weight || !create_downscale()) {
         destroy();
@@ -391,7 +391,7 @@ VkPipeline smaa::blend_pipeline(VkFormat format)
 {
     for (const auto& [f, pipe] : m_pipe_blend)
         if (f == format) return pipe;
-    const VkPipeline pipe = make_pipeline(m_d->dev, m_cache, m_layout, m_blend_vs, m_blend_fs, format, VK_FORMAT_UNDEFINED, false, false);
+    const VkPipeline pipe = make_pipeline(*m_d, m_cache, m_layout, m_blend_vs, m_blend_fs, format, VK_FORMAT_UNDEFINED, false, false);
     if (pipe) m_pipe_blend.emplace_back(format, pipe);
     return pipe;
 }

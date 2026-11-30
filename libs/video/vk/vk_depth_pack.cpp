@@ -51,7 +51,7 @@ bool depth_pack::create(vk_device& d, VkPipelineCache cache)
         ci.stage.module = mod;
         ci.stage.pName = "main";
         ci.layout = m_layout;
-        r = vkCreateComputePipelines(d.dev, cache, 1, &ci, nullptr, &m_pipe[v]);
+        r = vk_create_pipeline(d, cache, ci, m_pipe[v]);
         vkDestroyShaderModule(d.dev, mod, nullptr);
         if (r != VK_SUCCESS) {
             destroy();

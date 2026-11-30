@@ -417,10 +417,7 @@ bool trophy_toast::ensure_pipeline(VkFormat format)
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &dy;
     gi.layout = m_layout;
-    if (vkCreateGraphicsPipelines(m_d->dev, m_cache, 1, &gi, nullptr, &m_pipe) != VK_SUCCESS) {
-        m_pipe = VK_NULL_HANDLE;
-        return false;
-    }
+    if (vk_create_pipeline(*m_d, m_cache, gi, m_pipe) != VK_SUCCESS) return false;
     m_pipe_format = format;
     return true;
 }

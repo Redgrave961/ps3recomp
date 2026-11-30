@@ -327,10 +327,10 @@ int64_t sys_mmapper_allocate_address(ppu_context* ctx)
     if (alignment > UINT32_MAX || (alignment & (alignment - 1u)) || !size || size > UINT32_MAX)
         return (int64_t)(int32_t)CELL_EINVAL;
     bump_lock();
-    int slot = -1;
-    for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
+    uint32_t slot = SYS_MEMORY_ALLOC_MAX;
+    for (uint32_t i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
         if (!s_mapper_reservations[i].start) { slot = i; break; }
-    uint32_t addr = slot < 0 ? 0 : mapper_address(size, alignment);
+    uint32_t addr = slot == SYS_MEMORY_ALLOC_MAX ? 0 : mapper_address(size, alignment);
     if (addr) {
         mapper_reservation* r = &s_mapper_reservations[slot];
         r->start = r->next = addr; r->end = s_mapper_bump_ptr;
@@ -353,7 +353,7 @@ int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t* 
     if (!out || !size) return (int64_t)(int32_t)CELL_EINVAL;
     bump_lock();
     mapper_reservation* found = NULL;
-    for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
+    for (uint32_t i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i) {
         mapper_reservation* r = &s_mapper_reservations[i];
         if (r->start && ((!start && !found) || (start >= r->start && start < r->end))) {
             found = r; if (start) break;
