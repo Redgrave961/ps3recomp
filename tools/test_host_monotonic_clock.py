@@ -12,7 +12,7 @@ if os.name == 'nt':
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='ps3-host-clock-') as tmp:
     binary = Path(tmp) / 'test'
-    linker = '-Wl,-dead_strip' if platform.system() == 'Darwin' else '-Wl,--gc-sections'
+    linker = '-Wl,--gc-sections'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG',
                     '-ffunction-sections', '-fdata-sections', linker, '-pthread',
                     '-I' + str(root / 'include'), str(root / 'tests/test_host_monotonic_clock.c'),

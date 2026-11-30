@@ -108,12 +108,11 @@ void renderer::watch(u32 ea, u32 size)
 void renderer::prescan(u64 batch)
 {
     m_scan_batch = batch;
-    const bool timed = tracing();
-    const auto start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const auto start = stats.timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     page_stamper s{ m_page_stamp, m_chunk_stamp, m_stamp, 0 };
     stats.changed_pages += vm_track_drain(stamp_page, &s);
     stats.scans++;
-    if (timed)
+    if (stats.timed)
         stats.scan_ns += (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
 }
 

@@ -66,28 +66,6 @@ bool program_matches(const u32* ucode, const u32* code, u32 count)
 #endif
 }
 
-float half_bits(uint16_t h)
-{
-    const uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
-    uint32_t bits;
-    if (e == 0) {
-        if (m == 0) {
-            bits = s;
-        } else {
-            uint32_t mm = m, ee = 113;
-            while (!(mm & 0x400u)) { mm <<= 1; ee--; }
-            bits = s | (ee << 23) | ((mm & 0x3FFu) << 13);
-        }
-    } else if (e == 31) {
-        bits = s | 0x7F800000u | (m << 13);
-    } else {
-        bits = s | ((e + 112u) << 23) | (m << 13);
-    }
-    float v;
-    std::memcpy(&v, &bits, 4);
-    return v;
-}
-
 }
 
 bool renderer::create_dummies()
@@ -767,20 +745,7 @@ renderer::stage_result renderer::stage_draw(const rsx::draw_clause& clause, cons
         if (clause.immediate) {
             const size_t n = clause.elements.size();
             m_index_scratch.resize(n * 4u);
-            size_t i = 0;
-#ifdef __AVX2__
-            const __m256i shuf = _mm256_setr_epi8(
-                3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12,
-                3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
-            for (; i + 8u <= n; i += 8u) {
-                const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(clause.elements.data() + i));
-                _mm256_storeu_si256(reinterpret_cast<__m256i*>(m_index_scratch.data() + i * 4u), _mm256_shuffle_epi8(v, shuf));
-            }
-#endif
-            for (; i < n; i++) {
-                const u32 v = __builtin_bswap32(clause.elements[i]);
-                std::memcpy(m_index_scratch.data() + i * 4u, &v, 4u);
-            }
+            bswap32_row(m_index_scratch.data(), reinterpret_cast<const uint8_t*>(clause.elements.data()), (u32)(n * 4u));
             base = m_index_scratch.data() + first_elem * 4u;
         } else {
             const uint64_t at = (uint64_t)(r(rsx::M_INDEX_ARRAY_ADDRESS) & ~(isize - 1u)) + first_elem * isize;
@@ -992,7 +957,7 @@ renderer::stage_result renderer::stage_draw(const rsx::draw_clause& clause, cons
         fs.alpha_func = r(rsx::M_ALPHA_FUNC);
         const u32 aref = r(rsx::M_ALPHA_REF);
         const VkFormat target = m_fb.color_format[0];
-        if (target == VK_FORMAT_R16G16B16A16_SFLOAT) fs.alpha_ref = half_bits((uint16_t)(aref & 0xFFFFu));
+        if (target == VK_FORMAT_R16G16B16A16_SFLOAT) fs.alpha_ref = half_to_float((uint16_t)(aref & 0xFFFFu));
         else if (target == VK_FORMAT_R32G32B32A32_SFLOAT || target == VK_FORMAT_R32_SFLOAT) std::memcpy(&fs.alpha_ref, &aref, 4);
         else fs.alpha_ref = (float)(aref & 0xFFu) / 255.f;
     }

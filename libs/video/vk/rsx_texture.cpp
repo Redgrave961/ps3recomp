@@ -187,11 +187,7 @@ inline uint16_t bswap16(uint16_t v)
 
 inline uint32_t bswap32(uint32_t v)
 {
-#if defined(__clang__) || defined(__GNUC__)
     return __builtin_bswap32(v);
-#else
-    return ((v & 0xFFu) << 24) | ((v & 0xFF00u) << 8) | ((v >> 8) & 0xFF00u) | (v >> 24);
-#endif
 }
 
 inline __m128i vswap16(__m128i v)

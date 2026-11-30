@@ -140,6 +140,39 @@ VkPipeline make_pipeline(VkDevice dev, VkPipelineCache cache, VkPipelineLayout l
     return pipe;
 }
 
+int down_mode(float rx, float ry)
+{
+    if (rx <= 1.001f && ry <= 1.001f) return RSX_SPV_SSAA_COPY;
+    if (std::fabs(rx - 2.f) < 0.01f && std::fabs(ry - 2.f) < 0.01f) return RSX_SPV_SSAA_HALF;
+    const float r = std::max({ rx, ry, 1.f });
+    if (r > 2.25f) return RSX_SPV_SSAA_BOX;
+    return r * 2.f <= 3.f ? RSX_SPV_SSAA_MITCHELL6 : RSX_SPV_SSAA_MITCHELL8;
+}
+
+}
+
+bool smaa::create_downscale()
+{
+    rsx_spv_blob blob{};
+    const VkShaderModule vs = rsx_spv_ssaa_vs(&blob) == 0 ? make_module(m_d->dev, blob.words, blob.count) : VK_NULL_HANDLE;
+    bool ok = vs != VK_NULL_HANDLE;
+    for (int mode = RSX_SPV_SSAA_COPY; ok && mode <= RSX_SPV_SSAA_MITCHELL8; mode++)
+        for (int ten_bit = 0; ok && ten_bit < 2; ten_bit++) {
+            const VkShaderModule fs = rsx_spv_ssaa_fs(mode, ten_bit, &blob) == 0 ? make_module(m_d->dev, blob.words, blob.count) : VK_NULL_HANDLE;
+            ok = fs != VK_NULL_HANDLE;
+            for (size_t f = 0; ok && f < std::size(k_down_formats); f++) {
+                VkFormatProperties fp{};
+                vkGetPhysicalDeviceFormatProperties(m_d->gpu, k_down_formats[f], &fp);
+                const bool ten = k_down_formats[f] == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || k_down_formats[f] == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+                if (ten != (ten_bit != 0) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) continue;
+                m_pipe_down[f][mode] = make_pipeline(m_d->dev, m_cache, m_layout, vs, fs, k_down_formats[f], VK_FORMAT_UNDEFINED, false, false);
+                ok = m_pipe_down[f][mode] != VK_NULL_HANDLE;
+            }
+            if (fs) vkDestroyShaderModule(m_d->dev, fs, nullptr);
+        }
+    if (vs) vkDestroyShaderModule(m_d->dev, vs, nullptr);
+    rsx_spv_blob_free(&blob);
+    return ok;
 }
 
 bool smaa::create_image(tex& out, VkFormat format, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImageAspectFlags view_aspect)
@@ -241,9 +274,7 @@ bool smaa::create(vk_device& d, VkPipelineCache cache)
     m_weight_fs = make_module(d.dev, smaa_data::k_smaa_weight_fs,    std::size(smaa_data::k_smaa_weight_fs));
     m_blend_vs  = make_module(d.dev, smaa_data::k_smaa_blend_vs,     std::size(smaa_data::k_smaa_blend_vs));
     m_blend_fs  = make_module(d.dev, smaa_data::k_smaa_blend_fs,     std::size(smaa_data::k_smaa_blend_fs));
-    m_down_vs   = make_module(d.dev, smaa_data::k_smaa_downscale_vs, std::size(smaa_data::k_smaa_downscale_vs));
-    m_down_fs   = make_module(d.dev, smaa_data::k_smaa_downscale_fs, std::size(smaa_data::k_smaa_downscale_fs));
-    if (!m_edge_vs || !m_edge_fs || !m_weight_vs || !m_weight_fs || !m_blend_vs || !m_blend_fs || !m_down_vs || !m_down_fs) {
+    if (!m_edge_vs || !m_edge_fs || !m_weight_vs || !m_weight_fs || !m_blend_vs || !m_blend_fs) {
         destroy();
         return false;
     }
@@ -252,7 +283,7 @@ bool smaa::create(vk_device& d, VkPipelineCache cache)
                                 VK_FORMAT_R8G8_UNORM, m_stencil_format, true, false);
     m_pipe_weight = make_pipeline(d.dev, m_cache, m_layout, m_weight_vs, m_weight_fs,
                                   VK_FORMAT_R8G8B8A8_UNORM, m_stencil_format, false, true);
-    if (!m_pipe_edge || !m_pipe_weight) {
+    if (!m_pipe_edge || !m_pipe_weight || !create_downscale()) {
         destroy();
         return false;
     }
@@ -284,39 +315,45 @@ bool smaa::create(vk_device& d, VkPipelineCache cache)
     return true;
 }
 
-void smaa::destroy_targets()
+void smaa::retire(tex& t)
 {
-    destroy_image(m_edges);
-    destroy_image(m_blend);
-    destroy_image(m_stencil);
-    destroy_image(m_out);
+    if (t.handle) m_retired.emplace_back(m_used, t);
+    t = {};
+}
+
+void smaa::release_targets()
+{
+    retire(m_edges);
+    retire(m_blend);
+    retire(m_stencil);
+    retire(m_out);
     m_width = 0;
     m_height = 0;
     m_out_format = VK_FORMAT_UNDEFINED;
 }
 
-void smaa::release_targets()
+void smaa::collect(uint64_t reached)
 {
-    if (!m_d || (!m_out.handle && !m_edges.handle)) return;
-    {
-        std::lock_guard<std::mutex> hold(m_d->queue_lock);
-        vkDeviceWaitIdle(m_d->dev);
+    if (m_lut_stage && m_luts_uploaded && reached >= m_lut_upload_ticket) {
+        vmaDestroyBuffer(m_d->vma, m_lut_stage, m_lut_stage_mem);
+        m_lut_stage = VK_NULL_HANDLE;
+        m_lut_stage_mem = nullptr;
     }
-    destroy_targets();
-}
-
-void smaa::retire_staging(uint64_t completed)
-{
-    if (!m_d || !m_lut_stage || !m_luts_uploaded || completed < m_lut_upload_ticket) return;
-    vmaDestroyBuffer(m_d->vma, m_lut_stage, m_lut_stage_mem);
-    m_lut_stage = VK_NULL_HANDLE;
-    m_lut_stage_mem = nullptr;
+    const auto kept = std::remove_if(m_retired.begin(), m_retired.end(), [&](std::pair<uint64_t, tex>& r) {
+        if (r.first > reached) return false;
+        destroy_image(r.second);
+        return true;
+    });
+    m_retired.erase(kept, m_retired.end());
 }
 
 void smaa::destroy()
 {
     if (!m_d) return;
-    destroy_targets();
+    release_targets();
+    for (std::pair<uint64_t, tex>& r : m_retired) destroy_image(r.second);
+    m_retired.clear();
+    m_used = 0;
     destroy_image(m_area);
     destroy_image(m_search);
     if (m_lut_stage) vmaDestroyBuffer(m_d->vma, m_lut_stage, m_lut_stage_mem);
@@ -324,12 +361,15 @@ void smaa::destroy()
     m_lut_stage_mem = nullptr;
     m_lut_upload_ticket = 0;
     m_luts_uploaded = false;
-    if (m_pipe_down) vkDestroyPipeline(m_d->dev, m_pipe_down, nullptr);
-    if (m_pipe_blend) vkDestroyPipeline(m_d->dev, m_pipe_blend, nullptr);
+    for (auto& row : m_pipe_down)
+        for (VkPipeline& pipe : row) {
+            if (pipe) vkDestroyPipeline(m_d->dev, pipe, nullptr);
+            pipe = VK_NULL_HANDLE;
+        }
+    for (const auto& [format, pipe] : m_pipe_blend) vkDestroyPipeline(m_d->dev, pipe, nullptr);
+    m_pipe_blend.clear();
     if (m_pipe_weight) vkDestroyPipeline(m_d->dev, m_pipe_weight, nullptr);
     if (m_pipe_edge) vkDestroyPipeline(m_d->dev, m_pipe_edge, nullptr);
-    if (m_down_fs) vkDestroyShaderModule(m_d->dev, m_down_fs, nullptr);
-    if (m_down_vs) vkDestroyShaderModule(m_d->dev, m_down_vs, nullptr);
     if (m_blend_fs) vkDestroyShaderModule(m_d->dev, m_blend_fs, nullptr);
     if (m_blend_vs) vkDestroyShaderModule(m_d->dev, m_blend_vs, nullptr);
     if (m_weight_fs) vkDestroyShaderModule(m_d->dev, m_weight_fs, nullptr);
@@ -339,61 +379,29 @@ void smaa::destroy()
     if (m_layout) vkDestroyPipelineLayout(m_d->dev, m_layout, nullptr);
     if (m_set) vkDestroyDescriptorSetLayout(m_d->dev, m_set, nullptr);
     if (m_sampler) vkDestroySampler(m_d->dev, m_sampler, nullptr);
-    m_pipe_down = m_pipe_blend = m_pipe_weight = m_pipe_edge = VK_NULL_HANDLE;
-    m_down_fs = m_down_vs = m_blend_fs = m_blend_vs = m_weight_fs = m_weight_vs = m_edge_fs = m_edge_vs = VK_NULL_HANDLE;
+    m_pipe_weight = m_pipe_edge = VK_NULL_HANDLE;
+    m_blend_fs = m_blend_vs = m_weight_fs = m_weight_vs = m_edge_fs = m_edge_vs = VK_NULL_HANDLE;
     m_layout = VK_NULL_HANDLE;
     m_set = VK_NULL_HANDLE;
     m_sampler = VK_NULL_HANDLE;
-    m_blend_format = m_down_format = VK_FORMAT_UNDEFINED;
     m_d = nullptr;
 }
 
-bool smaa::ensure_blend_pipeline(VkFormat out_format)
+VkPipeline smaa::blend_pipeline(VkFormat format)
 {
-    if (m_pipe_blend && m_blend_format == out_format) return true;
-    if (m_pipe_blend) {
-        {
-            std::lock_guard<std::mutex> hold(m_d->queue_lock);
-            vkDeviceWaitIdle(m_d->dev);
-        }
-        vkDestroyPipeline(m_d->dev, m_pipe_blend, nullptr);
-        m_pipe_blend = VK_NULL_HANDLE;
-    }
-    m_pipe_blend = make_pipeline(m_d->dev, m_cache, m_layout, m_blend_vs, m_blend_fs,
-                                 out_format, VK_FORMAT_UNDEFINED, false, false);
-    if (!m_pipe_blend) return false;
-    m_blend_format = out_format;
-    return true;
-}
-
-bool smaa::ensure_downscale_pipeline(VkFormat dst_format)
-{
-    if (m_pipe_down && m_down_format == dst_format) return true;
-    if (m_pipe_down) {
-        {
-            std::lock_guard<std::mutex> hold(m_d->queue_lock);
-            vkDeviceWaitIdle(m_d->dev);
-        }
-        vkDestroyPipeline(m_d->dev, m_pipe_down, nullptr);
-        m_pipe_down = VK_NULL_HANDLE;
-    }
-    m_pipe_down = make_pipeline(m_d->dev, m_cache, m_layout, m_down_vs, m_down_fs,
-                                dst_format, VK_FORMAT_UNDEFINED, false, false);
-    if (!m_pipe_down) return false;
-    m_down_format = dst_format;
-    return true;
+    for (const auto& [f, pipe] : m_pipe_blend)
+        if (f == format) return pipe;
+    const VkPipeline pipe = make_pipeline(m_d->dev, m_cache, m_layout, m_blend_vs, m_blend_fs, format, VK_FORMAT_UNDEFINED, false, false);
+    if (pipe) m_pipe_blend.emplace_back(format, pipe);
+    return pipe;
 }
 
 bool smaa::ensure_targets(uint32_t w, uint32_t h, VkFormat out_format, bool need_out)
 {
     const bool base_ok = m_width == w && m_height == h && m_edges.handle;
     if (base_ok && (!need_out || (m_out.handle && m_out_format == out_format))) return true;
-    if (base_ok && need_out) {
-        if (m_out.handle) {
-            std::lock_guard<std::mutex> hold(m_d->queue_lock);
-            vkDeviceWaitIdle(m_d->dev);
-            destroy_image(m_out);
-        }
+    if (base_ok) {
+        retire(m_out);
         if (!create_image(m_out, out_format, w, h,
                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                           VK_IMAGE_ASPECT_COLOR_BIT))
@@ -401,11 +409,7 @@ bool smaa::ensure_targets(uint32_t w, uint32_t h, VkFormat out_format, bool need
         m_out_format = out_format;
         return true;
     }
-    if (m_edges.handle) {
-        std::lock_guard<std::mutex> hold(m_d->queue_lock);
-        vkDeviceWaitIdle(m_d->dev);
-    }
-    destroy_targets();
+    release_targets();
     if (!create_image(m_edges, VK_FORMAT_R8G8_UNORM, w, h,
                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT) ||
         !create_image(m_blend, VK_FORMAT_R8G8B8A8_UNORM, w, h,
@@ -415,7 +419,7 @@ bool smaa::ensure_targets(uint32_t w, uint32_t h, VkFormat out_format, bool need
         (need_out && !create_image(m_out, out_format, w, h,
                                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                    VK_IMAGE_ASPECT_COLOR_BIT))) {
-        destroy_targets();
+        release_targets();
         return false;
     }
     m_width = w;
@@ -467,7 +471,9 @@ smaa::output smaa::record(VkCommandBuffer cmd, VkImageView src_view, VkFormat sr
 {
     const bool direct = direct_img && direct_view && !for_sample;
     if (!m_d || !m_pipe_edge || !width || !height || !src_view) return {};
-    if (!ensure_blend_pipeline(src_format) || !ensure_targets(width, height, src_format, !direct)) return {};
+    const VkPipeline blend = blend_pipeline(src_format);
+    if (!blend || !ensure_targets(width, height, src_format, !direct)) return {};
+    m_used = submit_ticket;
     upload_luts(cmd, submit_ticket);
     const VkImage out_img = direct ? direct_img : m_out.handle;
     const VkImageView out_view = direct ? direct_view : m_out.view;
@@ -618,7 +624,7 @@ smaa::output smaa::record(VkCommandBuffer cmd, VkImageView src_view, VkFormat sr
         ri.pColorAttachments = &ca;
 
         vkCmdBeginRendering(cmd, &ri);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipe_blend);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blend);
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
         vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(rt_metrics), rt_metrics);
@@ -656,8 +662,8 @@ smaa::output smaa::record(VkCommandBuffer cmd, VkImageView src_view, VkFormat sr
 bool smaa::downscale(VkCommandBuffer cmd, VkImageView src_view, uint32_t sw, uint32_t sh,
                      VkImage dst_img, VkImageView dst_view, VkFormat dst_format, VkExtent2D out)
 {
-    if (!m_d || !m_down_vs || !src_view || !dst_img || !dst_view || !sw || !sh || !out.width || !out.height) return false;
-    if (!ensure_downscale_pipeline(dst_format)) return false;
+    const auto fmt = std::find(std::begin(k_down_formats), std::end(k_down_formats), dst_format);
+    if (!m_d || fmt == std::end(k_down_formats) || !src_view || !dst_img || !dst_view || !sw || !sh || !out.width || !out.height) return false;
 
     const float scale = std::min((float)out.width / (float)sw, (float)out.height / (float)sh);
     const uint32_t dw = std::min(out.width, (uint32_t)std::max(1, (int32_t)std::lround((float)sw * scale)));
@@ -665,6 +671,9 @@ bool smaa::downscale(VkCommandBuffer cmd, VkImageView src_view, uint32_t sw, uin
     const int32_t x0 = ((int32_t)out.width - (int32_t)dw) / 2;
     const int32_t y0 = ((int32_t)out.height - (int32_t)dh) / 2;
     const bool letterboxed = (dw != out.width || dh != out.height);
+    const float params[4] = { 1.f / (float)sw, 1.f / (float)sh, (float)sw / (float)dw, (float)sh / (float)dh };
+    const VkPipeline pipe = m_pipe_down[fmt - std::begin(k_down_formats)][down_mode(params[2], params[3])];
+    if (!pipe) return false;
 
     img_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -683,12 +692,11 @@ bool smaa::downscale(VkCommandBuffer cmd, VkImageView src_view, uint32_t sw, uin
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
 
-    const float params[4] = { 1.f / (float)sw, 1.f / (float)sh, (float)sw / (float)dw, (float)sh / (float)dh };
     const VkViewport vp{ (float)x0, (float)y0, (float)dw, (float)dh, 0.f, 1.f };
     const VkRect2D scissor{ { x0, y0 }, { dw, dh } };
 
     vkCmdBeginRendering(cmd, &ri);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipe_down);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), params);

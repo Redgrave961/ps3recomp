@@ -1,18 +1,12 @@
 #include "sys_mutex.h"
 #include "sys_ppu_thread.h"
 #include "../memory/vm.h"
+#include "../../include/ps3emu/endian.h"
 #include <string.h>
 
 sys_mutex_info g_sys_mutexes[SYS_MUTEX_MAX];
 
 static ps3_lock s_mtx_table_lock;
-
-static inline uint32_t read_be32(const uint8_t* p)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return __builtin_bswap32(v);
-}
 
 static inline void write_be32(uint32_t addr, uint32_t val)
 {
@@ -91,8 +85,8 @@ int64_t sys_mutex_create(ppu_context* ctx)
         return (int64_t)(int32_t)CELL_EFAULT;
 
     const uint8_t* attr = (const uint8_t*)vm_to_host(attr_addr);
-    const uint32_t protocol  = read_be32(attr + 0);
-    const uint32_t recursive = read_be32(attr + 4);
+    const uint32_t protocol  = ps3_be32(attr + 0);
+    const uint32_t recursive = ps3_be32(attr + 4);
     if (protocol != SYS_SYNC_FIFO && protocol != SYS_SYNC_PRIORITY && protocol != SYS_SYNC_PRIORITY_INHERIT)
         return (int64_t)(int32_t)CELL_EINVAL;
     if (recursive != SYS_SYNC_RECURSIVE && recursive != SYS_SYNC_NOT_RECURSIVE)

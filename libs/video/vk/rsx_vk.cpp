@@ -57,6 +57,8 @@ struct present_frame {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkSemaphore acquired = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    bool fenced = false;
     uint64_t done = 0;
 };
 
@@ -64,6 +66,7 @@ struct swapchain {
     VkSwapchainKHR handle = VK_NULL_HANDLE;
     VkSurfaceFormatKHR format{ VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+    std::vector<VkPresentModeKHR> modes;
     VkExtent2D extent{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
@@ -465,6 +468,39 @@ VkPresentModeKHR pick_mode()
     return latest ? VK_PRESENT_MODE_FIFO_LATEST_READY_KHR : VK_PRESENT_MODE_FIFO_KHR;
 }
 
+void bound_images(const VkSurfaceCapabilitiesKHR& caps, uint32_t& min_images, uint32_t& max_images)
+{
+    min_images = std::max(min_images, caps.minImageCount);
+    if (caps.maxImageCount) max_images = max_images ? std::min(max_images, caps.maxImageCount) : caps.maxImageCount;
+}
+
+std::vector<VkPresentModeKHR> switchable_modes(VkPresentModeKHR mode, uint32_t& min_images, uint32_t& max_images)
+{
+    VkSurfacePresentModeKHR pm{ VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR, nullptr, mode };
+    const VkPhysicalDeviceSurfaceInfo2KHR si{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, &pm, g.surface };
+    VkSurfacePresentModeCompatibilityKHR compat{ VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_KHR };
+    VkSurfaceCapabilities2KHR caps{ VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR, &compat };
+    std::vector<VkPresentModeKHR> all;
+    if (vkGetPhysicalDeviceSurfaceCapabilities2KHR(g.d.gpu, &si, &caps) == VK_SUCCESS) {
+        all.resize(compat.presentModeCount);
+        compat.pPresentModes = all.data();
+        if (vkGetPhysicalDeviceSurfaceCapabilities2KHR(g.d.gpu, &si, &caps) != VK_SUCCESS) compat.presentModeCount = 0;
+        all.resize(compat.presentModeCount);
+    }
+    std::vector<VkPresentModeKHR> out{ mode };
+    for (VkPresentModeKHR m : all) {
+        const bool used = m == VK_PRESENT_MODE_IMMEDIATE_KHR || m == VK_PRESENT_MODE_MAILBOX_KHR || m == VK_PRESENT_MODE_FIFO_KHR ||
+                          (m == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR && g.d.caps.fifo_latest_ready);
+        if (!used || m == mode) continue;
+        pm.presentMode = m;
+        VkSurfaceCapabilities2KHR mc{ VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR };
+        if (vkGetPhysicalDeviceSurfaceCapabilities2KHR(g.d.gpu, &si, &mc) != VK_SUCCESS) continue;
+        bound_images(mc.surfaceCapabilities, min_images, max_images);
+        out.push_back(m);
+    }
+    return out;
+}
+
 void apply_plan()
 {
     const double hz = g.refresh.load();
@@ -480,48 +516,68 @@ void apply_plan()
     }
     g.pace.cv.notify_all();
     const VkPresentModeKHR mode = pick_mode();
-    if (mode != g.sc.mode) g.resized = true;
+    if (std::find(g.sc.modes.begin(), g.sc.modes.end(), mode) != g.sc.modes.end()) g.sc.mode = mode;
+    else if (mode != g.sc.mode) g.resized = true;
     std::fprintf(stderr, "[vk] %.3f Hz display, %u fps cap: %s, %s\n", hz, cap,
                  mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : mode == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR ? "fifo latest ready" : "fifo",
                  !flips ? "59.94 Hz console clock" : !cap ? "uncapped" : locked ? "locked to vblank" : "timer limited");
 }
 
+void fence_wait(present_frame& f)
+{
+    if (!std::exchange(f.fenced, false)) return;
+    vk_must(g.d, vkWaitForFences(g.d.dev, 1, &f.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    vk_must(g.d, vkResetFences(g.d.dev, 1, &f.fence), "vkResetFences");
+}
+
 void swapchain_destroy(VkSwapchainKHR handle)
 {
     if (!handle) return;
-    VkResult r;
-    {
-        std::lock_guard<std::mutex> hold(g.d.queue_lock);
-        r = vkQueueWaitIdle(g.d.queue);
+    if (g.d.caps.swapchain_maintenance1) {
+        for (present_frame& f : g.frames) fence_wait(f);
+    } else {
+        VkResult r;
+        {
+            std::lock_guard<std::mutex> hold(g.d.queue_lock);
+            r = vkQueueWaitIdle(g.d.queue);
+        }
+        vk_must(g.d, r, "vkQueueWaitIdle");
     }
-    vk_must(g.d, r, "vkQueueWaitIdle");
     for (VkImageView v : g.sc.views)
         if (v) vkDestroyImageView(g.d.dev, v, nullptr);
     g.sc.views.clear();
     vkDestroySwapchainKHR(g.d.dev, handle, nullptr);
 }
 
+VkExtent2D surface_extent(const VkSurfaceCapabilitiesKHR& caps)
+{
+    if (caps.currentExtent.width != UINT32_MAX) return caps.currentExtent;
+    return { std::clamp(g.pixel_w.load(), caps.minImageExtent.width, caps.maxImageExtent.width),
+             std::clamp(g.pixel_h.load(), caps.minImageExtent.height, caps.maxImageExtent.height) };
+}
+
 VkResult swapchain_build()
 {
-    VkSurfaceCapabilitiesKHR caps;
-    VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.d.gpu, g.surface, &caps);
-    if (r != VK_SUCCESS) return r;
-    VkExtent2D extent = caps.currentExtent;
-    if (extent.width == UINT32_MAX) {
-        extent.width = std::clamp(g.pixel_w.load(), caps.minImageExtent.width, caps.maxImageExtent.width);
-        extent.height = std::clamp(g.pixel_h.load(), caps.minImageExtent.height, caps.maxImageExtent.height);
-    }
     g.fit.store(0, std::memory_order_release);
     g.sc.extent = { 0, 0 };
-    if (!extent.width || !extent.height) return VK_SUCCESS;
     if (g.sc.format.format == VK_FORMAT_UNDEFINED) {
         g.sc.format = pick_format();
         std::fprintf(stderr, "[vk] swapchain format %d (%s sRGB)\n", (int)g.sc.format.format, ten_bit(g.sc.format.format) ? "10-bit" : "8-bit");
     }
     g.sc.mode = pick_mode();
-    uint32_t count = std::max(caps.minImageCount + 1u, 3u);
-    if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
-    VkSwapchainCreateInfoKHR ci{ VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
+    uint32_t min_images = 0, max_images = 0;
+    g.sc.modes.clear();
+    if (g.d.caps.swapchain_maintenance1) g.sc.modes = switchable_modes(g.sc.mode, min_images, max_images);
+    VkSurfaceCapabilitiesKHR caps;
+    VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.d.gpu, g.surface, &caps);
+    if (r != VK_SUCCESS) return r;
+    const VkExtent2D extent = surface_extent(caps);
+    if (!extent.width || !extent.height) return VK_SUCCESS;
+    bound_images(caps, min_images, max_images);
+    uint32_t count = std::max(min_images + 1u, 3u);
+    if (max_images) count = std::min(count, max_images);
+    VkSwapchainPresentModesCreateInfoKHR modes{ VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR, nullptr, (uint32_t)g.sc.modes.size(), g.sc.modes.data() };
+    VkSwapchainCreateInfoKHR ci{ VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, g.sc.modes.empty() ? nullptr : &modes };
     ci.surface = g.surface;
     ci.minImageCount = count;
     ci.imageFormat = g.sc.format.format;
@@ -611,9 +667,12 @@ bool presenter_build()
         VK_TRY(vkAllocateCommandBuffers(g.d.dev, &ai, &f.cmd));
         VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
         VK_TRY(vkCreateSemaphore(g.d.dev, &si, nullptr, &f.acquired));
+        VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        if (g.d.caps.swapchain_maintenance1) VK_TRY(vkCreateFence(g.d.dev, &fi, nullptr, &f.fence));
     }
     g.r.display_scale = resolution_scale();
     g.r.resolution_scale = g.r.display_scale;
+    g.r.stats.timed = stats_on();
     if (!g.r.open(g.d, g.timeline, &g.submitted, g.cache_path.c_str())) return false;
     {
         vk::scale2d disp, rend;
@@ -766,11 +825,7 @@ bool swapchain_extent_changed()
 {
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.d.gpu, g.surface, &caps) != VK_SUCCESS) return true;
-    VkExtent2D extent = caps.currentExtent;
-    if (extent.width == UINT32_MAX) {
-        extent.width = std::clamp(g.pixel_w.load(), caps.minImageExtent.width, caps.maxImageExtent.width);
-        extent.height = std::clamp(g.pixel_h.load(), caps.minImageExtent.height, caps.maxImageExtent.height);
-    }
+    const VkExtent2D extent = surface_extent(caps);
     return extent.width != g.sc.extent.width || extent.height != g.sc.extent.height;
 }
 
@@ -799,6 +854,7 @@ bool present_image(slot& s)
     if (!g.sc.handle || !g.sc.extent.width || !g.sc.extent.height) return false;
     present_frame& f = g.frames[g.frame_index];
     timeline_wait(g.present_timeline, f.done);
+    fence_wait(f);
     uint32_t index = 0;
     const VkResult a = vkAcquireNextImageKHR(g.d.dev, g.sc.handle, 100000000ull, f.acquired, VK_NULL_HANDLE, &index);
     if (a != VK_SUCCESS && a != VK_SUBOPTIMAL_KHR) {
@@ -833,8 +889,11 @@ bool present_image(slot& s)
     si.pSignalSemaphoreInfos = signals;
 
     const uint64_t id = ++g.present_id;
-    const VkPresentIdKHR present_id{ VK_STRUCTURE_TYPE_PRESENT_ID_KHR, nullptr, 1, &id };
-    VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, g.d.caps.present_wait ? &present_id : nullptr };
+    const VkSwapchainPresentFenceInfoKHR fence{ VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR, nullptr, 1, &f.fence };
+    const VkSwapchainPresentModeInfoKHR mode{ VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR, &fence, 1, &g.sc.mode };
+    const void* const maintenance = g.d.caps.swapchain_maintenance1 ? &mode : nullptr;
+    const VkPresentIdKHR present_id{ VK_STRUCTURE_TYPE_PRESENT_ID_KHR, maintenance, 1, &id };
+    VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, g.d.caps.present_wait ? &present_id : maintenance };
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &g.sc.ready[index];
     pi.swapchainCount = 1;
@@ -846,6 +905,7 @@ bool present_image(slot& s)
         std::lock_guard<std::mutex> hold(g.d.queue_lock);
         r = vkQueuePresentKHR(g.d.queue, &pi);
     }
+    f.fenced = g.d.caps.swapchain_maintenance1;
     g.sc.presented = id;
     {
         static int64_t last, lo = INT64_MAX, hi, sum, sq;
@@ -1421,7 +1481,8 @@ int vk_present(void*, u32, const rsx_display_buffer* db)
         if (fitted) span.emplace(g.r, cmd, "present scale %ux%u to %ux%u", sw, sh, out.width, out.height);
         else span.emplace(g.r, cmd, "present copy %ux%u", sw, sh);
     }
-    if (g.smaa.has_staging()) g.smaa.retire_staging(vk_reached(g.d, g.timeline));
+    g.smaa.collect(g.r.reached());
+    g.rcas.collect(g.r.reached());
     const bool aa_ok = !g.r.last_frame_dispatched() && aa_mode == RSX_VK_AA_SMAA && src->width == sw && src->height == sh && src->view && is_smaa_source_format(src->format);
     if (aa_mode == RSX_VK_AA_OFF || g.r.last_frame_dispatched()) g.smaa.release_targets();
     const bool sharpen = g.r.last_frame_dispatched() && sharpness > 0.f && src->width == sw && src->height == sh && src->view && is_smaa_source_format(src->format);
@@ -1440,7 +1501,7 @@ int vk_present(void*, u32, const rsx_display_buffer* db)
         const bool direct = same_size_fmt && !want_present_filter && s.view;
         const VkImage direct_img = direct ? s.image : VK_NULL_HANDLE;
         const VkImageView direct_view = direct ? s.view : VK_NULL_HANDLE;
-        const vk::smaa::output res = sharpen ? g.rcas.record(cmd, src->view, src->format, sw, sh, sharpness, want_present_filter, direct_img, direct_view)
+        const vk::smaa::output res = sharpen ? g.rcas.record(cmd, src->view, src->format, sw, sh, sharpness, want_present_filter, g.submitted + 1u, direct_img, direct_view)
                                              : g.smaa.record(cmd, src->view, src->format, sw, sh, want_present_filter, g.submitted + 1u, direct_img, direct_view);
         g.r.invalidate_graphics_state();
         if (res.image) {
@@ -1710,12 +1771,6 @@ extern "C" int rsx_vk_desktop_mode(rsx_vk_mode* out)
 extern "C" void rsx_vk_on_display_modes(void (*listener)(void))
 {
     g.modes_listener = listener;
-}
-
-extern "C" void rsx_vk_window_size(u32* w, u32* h)
-{
-    if (w) *w = g.pixel_w.load(std::memory_order_relaxed);
-    if (h) *h = g.pixel_h.load(std::memory_order_relaxed);
 }
 
 extern "C" void rsx_vk_on_window_resize(void (*listener)(u32 w, u32 h))

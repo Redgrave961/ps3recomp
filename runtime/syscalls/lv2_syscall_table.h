@@ -173,19 +173,6 @@ typedef struct lv2_syscall_table {
 
 extern lv2_syscall_table g_lv2_syscalls;
 
-static inline int64_t lv2_syscall_unimplemented(ppu_context* ctx)
-{
-    uint32_t num = (uint32_t)ctx->gpr[11];
-    fprintf(stderr, "[LV2] unimplemented syscall %u (0x%X)\n", num, num);
-    return (int64_t)(int32_t)CELL_ENOSYS;
-}
-
-static inline void lv2_syscall_table_init(lv2_syscall_table* tbl)
-{
-    for (int i = 0; i < LV2_SYSCALL_MAX; i++)
-        tbl->handlers[i] = lv2_syscall_unimplemented;
-}
-
 static inline void lv2_syscall_register(lv2_syscall_table* tbl, uint32_t num, lv2_syscall_fn fn)
 {
     if (num < LV2_SYSCALL_MAX)

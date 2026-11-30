@@ -32,7 +32,6 @@ typedef struct rsx_irq {
 
 static struct {
     u32 local_size;
-    u32 main_size;
     u32 io_ea[RSX_IO_PAGES];
     u16 ea_io[4096];
     const rsx_renderer* renderer;
@@ -70,7 +69,6 @@ static struct {
     _Alignas(64) u64 timestamp_last;
     SRWLOCK display_lock;
     rsx_display_buffer display[8];
-    volatile u32 display_mask;
     volatile u32 vsync;
     volatile u32 flip_status;
     volatile u64 last_flip_time;
@@ -427,7 +425,7 @@ static void rsx_scanout(u32 buffer)
     if (s.renderer && s.renderer->present && s.renderer->present(s.renderer->user, buffer, &b)) rsx_frame_limit();
 }
 
-static void rsx_flip_done(u32 buffer)
+static void rsx_flip_done(void)
 {
     __atomic_add_fetch(&s.progress, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&s.last_flip_time, rsx_core_system_time(), __ATOMIC_RELEASE);
@@ -439,13 +437,12 @@ static void rsx_flip_done(u32 buffer)
 static void rsx_present(u32 buffer)
 {
     rsx_scanout(buffer);
-    rsx_flip_done(buffer);
+    rsx_flip_done();
 }
 
 static void rsx_flip(u32 buffer)
 {
     buffer &= 7u;
-    rsx_core_raise(RSX_EVENT_QUEUE, 1);
     s.sema406e_ctx = RSX_DMA_SEMAPHORE_R;
     s.sema406e_off = 0x10u;
     s.notify_ctx = 0x66604200u;
@@ -454,7 +451,7 @@ static void rsx_flip(u32 buffer)
     if (s.renderer && s.renderer->reset) s.renderer->reset(s.renderer->user);
     rsx_scanout(buffer);
     if (s.vsync) rsx_wait_vblank();
-    rsx_flip_done(buffer);
+    rsx_flip_done();
     for (u32 i = 0; i < 16u; i += 4u) rsx_store_label(RSX_SEMAPHORE_EA + 0x10u + i, 0);
 }
 
@@ -653,10 +650,7 @@ static void rsx_driver_method(u32 reg, u32 value)
     case 0xE920u: case 0xE924u: rsx_flip(value); return;
     case 0xE000u: return;
     }
-    if (reg >= 0xE940u && reg <= 0xE95Cu) {
-        rsx_core_raise(RSX_EVENT_QUEUE, (reg - 0xE940u) >> 2);
-        return;
-    }
+    if (reg >= 0xE940u && reg <= 0xE95Cu) return;
     rsx_fault("unknown driver method", s.get, reg);
 }
 
@@ -875,11 +869,10 @@ static void rsx_window_clear(void)
     memset(vm_base + RSX_EA_TABLE_EA, 0xFF, RSX_IO_PAGES * 2u);
 }
 
-void rsx_core_init(u32 local_size, u32 main_size)
+void rsx_core_init(u32 local_size)
 {
     if (s.started) return;
     s.local_size = local_size;
-    s.main_size = main_size;
     for (u32 i = 0; i < RSX_IO_PAGES; i++) s.io_ea[i] = 0;
     memset(s.ea_io, 0xFF, sizeof s.ea_io);
     s.get = 0;
@@ -894,7 +887,6 @@ void rsx_core_init(u32 local_size, u32 main_size)
     s.vsync = 1;
     s.flip_status = 0;
     memset(s.display, 0, sizeof s.display);
-    s.display_mask = 0;
     InitializeSRWLock(&s.display_lock);
     InitializeSRWLock(&s.vblank_lock);
     InitializeConditionVariable(&s.vblank_cv);
@@ -1070,14 +1062,6 @@ void rsx_core_set_display_buffer(u32 id, const rsx_display_buffer* buffer)
     AcquireSRWLockExclusive(&s.display_lock);
     s.display[id] = *buffer;
     ReleaseSRWLockExclusive(&s.display_lock);
-    __atomic_or_fetch(&s.display_mask, 1u << id, __ATOMIC_RELEASE);
-}
-
-int rsx_core_display_buffer(u32 id, rsx_display_buffer* out)
-{
-    if (id >= 8u || !(__atomic_load_n(&s.display_mask, __ATOMIC_ACQUIRE) & (1u << id))) return 0;
-    *out = rsx_display_get(id);
-    return 1;
 }
 
 u64 rsx_core_clock_ns(void) { return (u64)((unsigned __int128)rsx_ticks() * 1000000000ull / rsx_tick_freq()); }

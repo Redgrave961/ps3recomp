@@ -40,6 +40,7 @@ typedef struct pad_kbm_state {
     uint8_t lx, ly, rx, ry;
 } pad_kbm_state;
 
+void pad_kbm_init(void);
 void pad_kbm_poll(int focused, pad_kbm_state* out);
 void pad_gamepad_seen(int sdl_gamepad_type, int used);
 void pad_set_menu_probe(int (*probe)(void));

@@ -2,8 +2,8 @@
 
 #include "../rsx_spirv.h"
 
+#include <algorithm>
 #include <cmath>
-#include <mutex>
 
 namespace vk {
 
@@ -122,15 +122,21 @@ VkPipeline rcas::pipeline_for(VkFormat format)
 void rcas::release_target()
 {
     if (!m_image) return;
-    {
-        std::lock_guard<std::mutex> hold(m_d->queue_lock);
-        vkDeviceWaitIdle(m_d->dev);
-    }
-    vkDestroyImageView(m_d->dev, m_view, nullptr);
-    vmaDestroyImage(m_d->vma, m_image, m_mem);
+    m_retired.push_back({ m_used, m_image, m_mem, m_view });
     m_image = VK_NULL_HANDLE;
     m_mem = nullptr;
     m_view = VK_NULL_HANDLE;
+}
+
+void rcas::collect(uint64_t reached)
+{
+    const auto kept = std::remove_if(m_retired.begin(), m_retired.end(), [&](const retired_target& r) {
+        if (r.at > reached) return false;
+        vkDestroyImageView(m_d->dev, r.view, nullptr);
+        vmaDestroyImage(m_d->vma, r.image, r.mem);
+        return true;
+    });
+    m_retired.erase(kept, m_retired.end());
 }
 
 bool rcas::ensure_target(VkFormat format, uint32_t width, uint32_t height)
@@ -168,12 +174,13 @@ bool rcas::ensure_target(VkFormat format, uint32_t width, uint32_t height)
 }
 
 smaa::output rcas::record(VkCommandBuffer cmd, VkImageView src_view, VkFormat format, uint32_t width, uint32_t height, float sharpness,
-                          bool for_sample, VkImage direct_img, VkImageView direct_view)
+                          bool for_sample, uint64_t submit_ticket, VkImage direct_img, VkImageView direct_view)
 {
     const bool direct = direct_img && direct_view && !for_sample;
     if (!m_d || !src_view || !width || !height) return {};
     const VkPipeline pipe = pipeline_for(format);
     if (!pipe || (!direct && !ensure_target(format, width, height))) return {};
+    if (!direct) m_used = submit_ticket;
     const VkImage out_img = direct ? direct_img : m_image;
     const VkImageView out_view = direct ? direct_view : m_view;
 

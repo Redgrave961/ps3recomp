@@ -19,7 +19,6 @@ extern "C" {
 typedef struct sys_cond_info {
     ps3_lock        lock;
     int             active;
-    uint32_t        mutex_id;
     sys_mutex_info* mutex;
     char            name[8];
     ps3_waitq       q;

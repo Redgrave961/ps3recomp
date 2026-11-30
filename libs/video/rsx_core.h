@@ -37,7 +37,6 @@ extern "C" {
 enum rsx_event {
     RSX_EVENT_VBLANK = 0,
     RSX_EVENT_FLIP,
-    RSX_EVENT_QUEUE,
     RSX_EVENT_USER,
     RSX_EVENT_COUNT
 };
@@ -92,7 +91,7 @@ typedef struct rsx_renderer {
 
 typedef void (*rsx_event_sink)(enum rsx_event event, u32 arg);
 
-void rsx_core_init(u32 local_size, u32 main_size);
+void rsx_core_init(u32 local_size);
 void rsx_core_set_renderer(const rsx_renderer* renderer);
 void rsx_core_set_event_sink(rsx_event_sink sink);
 void rsx_core_start(void);
@@ -110,7 +109,6 @@ u32  rsx_ea_to_io(u32 ea);
 u32  rsx_address(u32 location, u32 offset, u32 size);
 
 void rsx_core_set_display_buffer(u32 id, const rsx_display_buffer* buffer);
-int  rsx_core_display_buffer(u32 id, rsx_display_buffer* out);
 void rsx_core_set_vsync(int vsync);
 void rsx_core_set_frame_limit(u64 period_ns, u64 anchor_ns);
 u64  rsx_core_clock_ns(void);

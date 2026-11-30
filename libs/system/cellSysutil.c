@@ -4,9 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#ifdef __APPLE__
-#include <CoreFoundation/CoreFoundation.h>
-#endif
 #include <errno.h>
 
 #include "../../runtime/platform/ps3_utf8_fs.h"
@@ -237,23 +234,6 @@ static void sysutil_host_language(char* out, size_t n)
 #else
     const char* vars[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
     for (unsigned i = 0; i < 3 && !out[0]; i++) sysutil_locale_code(getenv(vars[i]), out, n);
-#ifdef __APPLE__
-    if (!out[0]) {
-        CFArrayRef langs = CFLocaleCopyPreferredLanguages();
-        if (langs) {
-            if (CFArrayGetCount(langs) > 0) {
-                char buf[32];
-                CFStringRef l = (CFStringRef)CFArrayGetValueAtIndex(langs, 0);
-                if (CFStringGetCString(l, buf, sizeof buf, kCFStringEncodingUTF8)) {
-                    if (!strncmp(buf, "zh-Hant", 7)) snprintf(out, n, "zh-t");
-                    else if (!strncmp(buf, "zh-Hans", 7)) snprintf(out, n, "zh-s");
-                    else sysutil_locale_code(buf, out, n);
-                }
-            }
-            CFRelease(langs);
-        }
-    }
-#endif
 #endif
 }
 

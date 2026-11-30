@@ -8,7 +8,7 @@
 #include "../platform/win32_compat.h"
 #include "../platform/ps3_sync.h"
 #include "../memory/vm.h"
-extern "C" uint64_t ppu_timebase_now(void);
+extern "C" unsigned long long ps3_qpc_us(void);
 #include "ps3emu/log_first.h"
 
 extern "C" uint8_t* vm_base;
@@ -51,8 +51,7 @@ static void sys_initialize_tls(ppu_context* ctx)
 
 static void sys_time_get_system_time(ppu_context* ctx)
 {
-    const uint64_t tb = ppu_timebase_now();
-    ctx->gpr[3] = (tb / 399ull) * 5ull + ((tb % 399ull) * 5ull) / 399ull;
+    ctx->gpr[3] = ps3_qpc_us();
 }
 
 static int sys_time_get_system_time_fast(ppu_context* ctx)

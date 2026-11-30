@@ -18,37 +18,13 @@
 #define SPU_SETJMP(env) _setjmp(env)
 #define SPU_LONGJMP(env, v) _longjmp(env, v)
 #endif
-#ifndef _WIN32
-#include <sched.h>
-#endif
-#include <time.h>
 #include "../platform/win32_compat.h"
-static inline int spu_line_differs_128(const uint8_t* a, const uint8_t* b);
 #include "../platform/win32_backtrace.h"
 #include "ps3emu/log_first.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-static uint64_t spu_host_ns(void)
-{
-#ifdef _WIN32
-    static LARGE_INTEGER s_freq;
-    LARGE_INTEGER c;
-    if (__builtin_expect(!s_freq.QuadPart, 0)) QueryPerformanceFrequency(&s_freq);
-    QueryPerformanceCounter(&c);
-    if (__builtin_expect(s_freq.QuadPart == 10000000LL, 1))
-        return (uint64_t)c.QuadPart * 100ull;
-    return (uint64_t)(((unsigned __int128)(uint64_t)c.QuadPart * 1000000000ull) / (uint64_t)s_freq.QuadPart);
-#elif defined(__APPLE__)
-    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-#endif
-}
 
 static __thread jmp_buf s_spu_halt_env;
 static __thread int     s_spu_halt_armed = 0;
@@ -465,7 +441,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
         if (g_spu_out_mbox_hook) g_spu_out_mbox_hook(ctx->spu_group_id, ctx->spu_id, 1, v);
         break;
     case SPU_WrDec:          ctx->decrementer = v;
-                             ctx->dec_base_ns = spu_host_ns();              break;
+                             ctx->dec_base_ns = ps3_sync_now_ns();          break;
     case SPU_WrEventMask:    ctx->event_mask = v;                           break;
     case SPU_WrEventAck:
         SPU_EVENT_CLEAR(ctx, v);
@@ -476,20 +452,6 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
     default:
         break;
     }
-}
-
-static inline int spu_line_differs_128(const uint8_t* a, const uint8_t* b)
-{
-#ifdef __AVX2__
-    const __m256i d0 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 0)), _mm256_loadu_si256((const __m256i*)(b + 0)));
-    const __m256i d1 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 32)), _mm256_loadu_si256((const __m256i*)(b + 32)));
-    const __m256i d2 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 64)), _mm256_loadu_si256((const __m256i*)(b + 64)));
-    const __m256i d3 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 96)), _mm256_loadu_si256((const __m256i*)(b + 96)));
-    const __m256i any = _mm256_or_si256(_mm256_or_si256(d0, d1), _mm256_or_si256(d2, d3));
-    return !_mm256_testz_si256(any, any);
-#else
-    return memcmp(a, b, MFC_ATOMIC_LINE) != 0;
-#endif
 }
 
 static void spu_resv_lost_poll(spu_context* ctx)
@@ -506,7 +468,7 @@ static int spu_ch_ready(spu_context* ctx, uint32_t channel)
 {
     if (channel == SPU_RdEventStat) spu_resv_lost_poll(ctx);
     switch (channel) {
-    case SPU_RdInMbox:      return ctx->rcv_evt_n != 0 || ctx->ch_in_mbox.count != 0;
+    case SPU_RdInMbox:      return ctx->ch_in_mbox.count != 0;
     case SPU_RdSigNotify1:  return ctx->ch_sig_notify[0].count != 0;
     case SPU_RdSigNotify2:  return ctx->ch_sig_notify[1].count != 0;
     case SPU_RdEventStat:   return (ctx->event_status & ctx->event_mask) != 0;
@@ -593,14 +555,11 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
     }
 
     switch (channel) {
-    case SPU_RdInMbox:
-        if (ctx->rcv_evt_n > 0) { v = ctx->rcv_evt[ctx->rcv_evt_i++]; ctx->rcv_evt_n--; }
-        else v = spu_channel_read(&ctx->ch_in_mbox);
-        break;
+    case SPU_RdInMbox:      v = spu_channel_read(&ctx->ch_in_mbox); break;
     case SPU_RdSigNotify1:  v = spu_channel_read(&ctx->ch_sig_notify[0]); break;
     case SPU_RdSigNotify2:  v = spu_channel_read(&ctx->ch_sig_notify[1]); break;
     case SPU_RdDec: {
-        const uint64_t now = spu_host_ns();
+        const uint64_t now = ps3_sync_now_ns();
         if (__builtin_expect(!ctx->dec_base_ns, 0)) {
             ctx->dec_base_ns = now;
             v = ctx->decrementer;
@@ -628,12 +587,11 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel)
     uint32_t n;
     switch (channel) {
     case SPU_RdInMbox:
-        if (ctx->park_on_empty_inmbox && ctx->rcv_evt_n == 0 &&
-            ctx->ch_in_mbox.count == 0) {
+        if (ctx->park_on_empty_inmbox && ctx->ch_in_mbox.count == 0) {
             extern void spu_halt(spu_context*);
             spu_halt(ctx);
         }
-        n = (uint32_t)ctx->rcv_evt_n + ctx->ch_in_mbox.count;
+        n = ctx->ch_in_mbox.count;
         break;
     case SPU_WrOutMbox:
         n = ctx->ch_out_mbox.count >= SPU_MBOX_DEPTH

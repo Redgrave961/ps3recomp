@@ -18,7 +18,6 @@
 
 struct vk_caps {
     bool validation;
-    bool push_descriptor;
     bool dynamic_state3;
     bool pipeline_library;
     bool custom_border_color;
@@ -32,6 +31,10 @@ struct vk_caps {
     bool fifo_latest_ready;
     bool present_id;
     bool present_wait;
+    bool surface_maintenance1_khr;
+    bool surface_maintenance1_ext;
+    bool swapchain_maintenance1;
+    bool device_fault;
     bool mirror_clamp_to_edge;
     bool rgba16_unorm;
     bool r8_srgb;
@@ -45,7 +48,6 @@ struct vk_caps {
 
 struct vk_device {
     VkInstance instance = VK_NULL_HANDLE;
-    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
     VkPhysicalDevice gpu = VK_NULL_HANDLE;
     VkDevice dev = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
@@ -58,8 +60,6 @@ struct vk_device {
     VkPhysicalDeviceExtendedDynamicState2FeaturesEXT* dynamic_state2 = nullptr;
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT* dynamic_state3 = nullptr;
     vk_caps caps{};
-    uint8_t luid[8]{};
-    bool luid_valid = false;
     std::vector<std::unique_ptr<uint8_t[]>> chain;
     std::string unsupported;
     void (*fatal)(VkResult result, const char* call) = nullptr;

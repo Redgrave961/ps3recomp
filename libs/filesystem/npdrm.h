@@ -17,7 +17,7 @@ extern "C" {
 typedef struct npdrm_file npdrm_file;
 
 int         npdrm_is_npd(ps3_vfile* f);
-npdrm_file* npdrm_open(ps3_vfile* f);
+npdrm_file* npdrm_open(ps3_vfile* f, const char* exdata_host_dir);
 int64_t     npdrm_read(npdrm_file* d, uint64_t offset, void* dst, uint64_t size);
 uint64_t    npdrm_size(const npdrm_file* d);
 void        npdrm_close(npdrm_file* d);

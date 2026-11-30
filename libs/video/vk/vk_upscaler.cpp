@@ -396,12 +396,29 @@ void upscaler::retire(std::function<void()> release)
     m_retired.emplace_back(*m_submitted + 1u, std::move(release));
 }
 
+void upscaler::retire_async(std::function<void()> release)
+{
+    m_retired_async.emplace_back(*m_submitted + 1u, std::move(release));
+}
+
 void upscaler::collect(uint64_t reached)
 {
     while (!m_retired.empty() && m_retired.front().first <= reached) {
         m_retired.front().second();
         m_retired.pop_front();
     }
+    if (m_retired_async.empty() || m_retired_async.front().first > reached || m_prep_busy.load(std::memory_order_acquire)) return;
+    std::vector<std::function<void()>> jobs;
+    while (!m_retired_async.empty() && m_retired_async.front().first <= reached) {
+        jobs.push_back(std::move(m_retired_async.front().second));
+        m_retired_async.pop_front();
+    }
+    join_prep();
+    m_prep_busy.store(true, std::memory_order_relaxed);
+    m_prep_thread = std::thread([this, jobs = std::move(jobs)] {
+        for (const std::function<void()>& job : jobs) job();
+        m_prep_busy.store(false, std::memory_order_release);
+    });
 }
 
 bool upscaler::init_mv_pipeline(VkPipelineCache cache)
@@ -540,11 +557,7 @@ bool upscaler::init_ffx()
 
 void upscaler::destroy_ffx_context()
 {
-    if (m_ffx_ctx)
-        retire([this, ctx = static_cast<ffxContext>(m_ffx_ctx)]() mutable {
-            std::lock_guard<std::mutex> hold(m_d->queue_lock);
-            g_ffx.destroy(&ctx, nullptr);
-        });
+    if (m_ffx_ctx) retire_async([ctx = static_cast<ffxContext>(m_ffx_ctx)]() mutable { g_ffx.destroy(&ctx, nullptr); });
     m_ffx_ctx = nullptr;
     m_ffx_dw = m_ffx_dh = 0;
 }
@@ -565,7 +578,7 @@ void* upscaler::create_ffx_context(uint32_t max_w, uint32_t max_h)
     ffxCreateContextDescUpscale desc{};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     desc.header.pNext = &ver.header;
-    desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+    desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
     desc.fpMessage = [](uint32_t, const wchar_t* message) { std::fprintf(stderr, "[ffx] %ls\n", message); };
     desc.maxRenderSize = { max_w, max_h };
     desc.maxUpscaleSize = { max_w, max_h };
@@ -778,8 +791,6 @@ void* upscaler::create_ngx_feature(VkCommandBuffer cmd, const prepared& key)
         { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, 0x8000000Bu },
         { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, 0x8000000Bu },
         { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, 0x8000000Du },
-        { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality, 0x8000000Bu },
-        { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance, 0x8000000Cu },
     };
     std::lock_guard<std::mutex> hold(m_ngx_aux_lock);
     auto* p = static_cast<NVSDK_NGX_Parameter*>(m_ngx_aux);
@@ -889,6 +900,7 @@ void upscaler::destroy()
     destroy_image(m_mv);
     destroy_image(m_alpha);
     collect(UINT64_MAX);
+    join_prep();
     if (m_ffx_mod) lib_close(m_ffx_mod);
     m_ffx_mod = nullptr;
     if (m_mv_pipe) vkDestroyPipeline(m_d->dev, m_mv_pipe, nullptr);
@@ -1107,8 +1119,6 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
     const upscale_image mv{ m_mv.image, m_mv.view, VK_FORMAT_R16G16_SFLOAT, m_mv.w, m_mv.h };
-    // Before post-processing the scene's alpha carries data the game reads later (its depth), which the upscalers
-    // do not keep, so they write a scratch image and the alpha is merged back from the input.
     const bool keep_alpha = frame.hdr != 0;
     upscale_image target = output;
     if (keep_alpha) {

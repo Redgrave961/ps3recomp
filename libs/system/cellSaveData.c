@@ -443,15 +443,9 @@ static u32 enumerate_save_files(const char* save_path,
                 strncpy(fileList[count].fileName, de->d_name,
                         CELL_SAVEDATA_FILENAME_SIZE - 1);
                 fileList[count].st_size = (u64)st.st_size;
-#if defined(__APPLE__)
-                fileList[count].st_atime = (s64)st.st_atimespec.tv_sec;
-                fileList[count].st_mtime = (s64)st.st_mtimespec.tv_sec;
-                fileList[count].st_ctime = (s64)st.st_ctimespec.tv_sec;
-#else
                 fileList[count].st_atime = (s64)st.st_atim.tv_sec;
                 fileList[count].st_mtime = (s64)st.st_mtim.tv_sec;
                 fileList[count].st_ctime = (s64)st.st_ctim.tv_sec;
-#endif
             }
             count++;
         }
@@ -685,10 +679,6 @@ static s32 savedata_execute_locked(const char* dirName, int is_save,
             statGet.dir.st_atime = (s64)hst.st_atime;
             statGet.dir.st_mtime = (s64)hst.st_mtime;
             statGet.dir.st_ctime = (s64)hst.st_ctime;
-#elif defined(__APPLE__)
-            statGet.dir.st_atime = (s64)hst.st_atimespec.tv_sec;
-            statGet.dir.st_mtime = (s64)hst.st_mtimespec.tv_sec;
-            statGet.dir.st_ctime = (s64)hst.st_ctimespec.tv_sec;
 #else
             statGet.dir.st_atime = (s64)hst.st_atim.tv_sec;
             statGet.dir.st_mtime = (s64)hst.st_mtim.tv_sec;

@@ -29,19 +29,14 @@ int64_t lv2_spu_lock_line_classify(uint32_t addr, uint64_t flags)
 
     default:
         if (addr >= SYS_VM_REGION_BASE && addr < SYS_VM_REGION_END) {
-            int mapped = 0;
             for (int i = 0; i < SYS_VM_MAX; i++) {
                 const sys_vm_map_info* m = &g_sys_vm_maps[i];
                 if (!m->active) {
                     continue;
                 }
-                mapped = 1;
                 if (addr >= m->addr && addr - m->addr < m->vsize) {
                     return (int64_t)(int32_t)CELL_EPERM;
                 }
-            }
-            if (mapped) {
-                return (int64_t)(int32_t)CELL_EINVAL;
             }
         }
         return (int64_t)(int32_t)CELL_EINVAL;

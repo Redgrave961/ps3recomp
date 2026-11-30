@@ -44,7 +44,6 @@ typedef struct sys_timer_info {
     uint64_t next_expire;
 
 #ifdef _WIN32
-    HANDLE   timer_handle;
     HANDLE   stop_event;
     HANDLE   thread_handle;
 #else

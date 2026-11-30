@@ -8,7 +8,6 @@ static __thread int     s_exit_armed = 0;
 #include "../platform/ps3_sync.h"
 #include "../platform/win32_compat.h"
 #include "ps3emu/ps3_ftrace.h"
-#include "ps3emu/ps3_tprof.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -169,8 +168,6 @@ static void* ppu_host_thread_proc(void* param)
     if (info->priority < 256) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #endif
 
-    ps3_tprof_thread('P', (uint32_t)info->ctx.thread_id);
-
     fprintf(stderr, "[THREAD %llu] host thread started, entry=0x%08llX hosttid=%lu\n",
             (unsigned long long)info->ctx.thread_id,
             (unsigned long long)info->entry_addr, (unsigned long)GetCurrentThreadId());
@@ -196,7 +193,6 @@ static void* ppu_host_thread_proc(void* param)
                 (unsigned long long)info->ctx.thread_id);
     }
 
-    ps3_tprof_thread_exit();
     ppu_thread_note_block(info->ctx.thread_id);
     table_lock();
     if (info->joinable) {
@@ -262,7 +258,6 @@ uint64_t ppu_thread_register_main(void)
         t->priority = 1001;
         strncpy(t->name, "main", sizeof(t->name) - 1);
         ps3_ft_name(1, "main");
-        ps3_tprof_thread('P', 1);
         ps3_thread_name("P1 main");
     }
     table_unlock();
@@ -291,7 +286,6 @@ ppu_context* ppu_thread_adopt(const char* name, uint32_t stack_size, int32_t pri
     table_unlock();
     ps3_ft_name((uint32_t)slot + 1u, t->name);
     ps3_thread_name("P%u %s", (unsigned)slot + 1u, t->name);
-    ps3_tprof_thread('P', (uint32_t)slot + 1u);
     { extern PPU_THREAD_LOCAL ppu_context* g_active_ctx; g_active_ctx = &t->ctx; }
     return &t->ctx;
 }

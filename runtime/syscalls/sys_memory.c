@@ -2,12 +2,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../include/ps3emu/log_first.h"
+#include "../../include/ps3emu/endian.h"
 
 sys_mem_alloc_info       g_sys_mem_allocs[SYS_MEMORY_ALLOC_MAX];
 sys_mem_container_info   g_sys_mem_containers[SYS_MEMORY_CONTAINER_MAX];
 sys_mmapper_shared_info  g_sys_mmapper_shared[SYS_MMAPPER_SHARED_MAX];
-
-uint32_t g_sys_mem_bump_ptr = 0;
 
 #define SYS_MEMORY_CONTAINER_DEFAULT 0xFFFFFFFFu
 
@@ -90,23 +89,15 @@ static uint32_t user_address(uint32_t size, uint32_t alignment)
     }
 }
 
-static uint64_t read_be64(uint32_t addr)
-{
-    const uint8_t* p = (const uint8_t*)vm_to_host(addr);
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
-    return v;
-}
-
 static void log_guest_chain(const ppu_context* ctx)
 {
     if (!ctx) return;
     uint32_t sp = (uint32_t)ctx->gpr[1];
     fprintf(stderr, "[sys_memory]   guest chain: lr=0x%08X", (uint32_t)ctx->lr);
     for (int depth = 0; depth < 32; depth++) {
-        uint32_t next = (uint32_t)read_be64(sp);
+        uint32_t next = (uint32_t)ps3_be64((const uint8_t*)vm_to_host(sp));
         if (next <= sp || next >= 0xF0000000u) break;
-        fprintf(stderr, " <- 0x%08X", (uint32_t)read_be64(next + 16));
+        fprintf(stderr, " <- 0x%08X", (uint32_t)ps3_be64((const uint8_t*)vm_to_host(next + 16)));
         sp = next;
     }
     fprintf(stderr, "\n");
@@ -154,7 +145,6 @@ static int64_t memory_allocate(const ppu_context* ctx, uint64_t requested, uint3
     s_total_allocated += size;
     if (ct) ct->used_size += size;
     if (addr <= s_alloc_hint && addr + size > s_alloc_hint) s_alloc_hint = addr + size;
-    if (addr + size > g_sys_mem_bump_ptr) g_sys_mem_bump_ptr = addr + size;
     bump_unlock();
     if (addr_out) write_be32(addr_out, addr);
     return CELL_OK;
@@ -417,8 +407,6 @@ int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx)
     sys_mmapper_shared_info* s = &g_sys_mmapper_shared[slot];
     s->active = 1;
     s->size   = VM_ALIGN_UP(size, VM_PAGE_SIZE);
-    s->key    = key;
-    s->addr   = 0;
 
     uint32_t shm_id = (uint32_t)(slot + 1);
     if (id_out != 0) {
@@ -477,7 +465,6 @@ int64_t sys_mmapper_map_shared_memory(ppu_context* ctx)
     { static int n = 0; if (PS3_LOG_FIRST(n, 256))
         fprintf(stderr, "[sys_mmapper] map_shared_memory(addr=0x%08X, id=%u, size=0x%X)\n", addr, shm_id, s->size); }
 
-    s->addr = addr;
     memset(vm_to_host(addr), 0, s->size);
     vm_track_write(addr, s->size);
 
@@ -492,7 +479,6 @@ void sys_memory_init(lv2_syscall_table* tbl)
     s_alloc_hint = SYS_MEM_ALLOC_BASE;
     memset(g_sys_mem_containers, 0, sizeof(g_sys_mem_containers));
     memset(g_sys_mmapper_shared, 0, sizeof(g_sys_mmapper_shared));
-    g_sys_mem_bump_ptr = 0;
     s_total_allocated  = 0;
     s_mapper_bump_ptr = SYS_MAPPER_BASE;
     memset(s_mapper_reservations, 0, sizeof(s_mapper_reservations));

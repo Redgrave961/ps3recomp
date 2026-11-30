@@ -13,7 +13,10 @@ extern "C" {
 #define CELL_PNGDEC_ERROR_ARG           (CELL_ERROR_BASE_PNG | 0x03)
 #define CELL_PNGDEC_ERROR_SEQ           (CELL_ERROR_BASE_PNG | 0x04)
 #define CELL_PNGDEC_ERROR_BUSY          (CELL_ERROR_BASE_PNG | 0x05)
+#define CELL_PNGDEC_ERROR_FATAL         (CELL_ERROR_BASE_PNG | 0x06)
 #define CELL_PNGDEC_ERROR_OPEN_FILE     (CELL_ERROR_BASE_PNG | 0x07)
+
+#define CELL_PNGDEC_CODEC_VERSION       0x00420000u
 
 #define CELL_PNGDEC_FILE        0
 #define CELL_PNGDEC_BUFFER      1
@@ -64,6 +67,9 @@ typedef struct CellPngDecInParam {
     u32  outputAlphaSelect;
     u32  outputColorAlpha;
 } CellPngDecInParam;
+
+s32 cellPngDecExtCreate(u32 mainHandle_addr, u32 threadInParam_addr, u32 threadOutParam_addr,
+                        u32 extThreadInParam_addr, u32 extThreadOutParam_addr);
 
 s32 cellPngDecDestroy(CellPngDecMainHandle mainHandle);
 

@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <atomic>
 #include <deque>
+#include <immintrin.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,6 +30,44 @@ namespace vk {
 
 using rsx::u32;
 using rsx::u64;
+
+inline void bswap16_row(uint8_t* out, const uint8_t* in, u32 row)
+{
+    u32 x = 0;
+#ifdef __AVX2__
+    const __m256i shuf = _mm256_setr_epi8(
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14,
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    for (; x + 32u <= row; x += 32u)
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + x),
+                            _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(in + x)), shuf));
+#endif
+    for (; x + 2u <= row; x += 2u) {
+        uint16_t v;
+        std::memcpy(&v, in + x, 2);
+        v = __builtin_bswap16(v);
+        std::memcpy(out + x, &v, 2);
+    }
+}
+
+inline void bswap32_row(uint8_t* out, const uint8_t* in, u32 row)
+{
+    u32 x = 0;
+#ifdef __AVX2__
+    const __m256i shuf = _mm256_setr_epi8(
+        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12,
+        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    for (; x + 32u <= row; x += 32u)
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + x),
+                            _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(in + x)), shuf));
+#endif
+    for (; x + 4u <= row; x += 4u) {
+        uint32_t v;
+        std::memcpy(&v, in + x, 4);
+        v = __builtin_bswap32(v);
+        std::memcpy(out + x, &v, 4);
+    }
+}
 
 constexpr VkPipelineStageFlags2 k_shader_read_stages =
     VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -111,6 +150,7 @@ public:
     bool open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, const char* cache_path);
 
     void flush();
+    uint64_t reached() const { return m_reached; }
     void save_caches() { m_pipelines.save_cache(); }
     VkPipelineCache pipeline_cache() const { return m_pipelines.cache(); }
     void present_source(u32 ea, u32 width, u32 height, u32 pitch, image*& out, scale2d& scale, VkCommandBuffer& cmd);
@@ -532,6 +572,7 @@ public:
         u64 deferred_transfers, deferred_labels;
         u64 scan_ns, changed_pages;
         u32 stall_ea, stall_size;
+        bool timed;
     } stats{};
 };
 

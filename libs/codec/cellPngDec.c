@@ -50,6 +50,16 @@ typedef struct {
 static PngDecMainState s_png_main[PNGDEC_MAX_HANDLES];
 static PngDecSubState  s_png_sub[PNGDEC_MAX_SUBHANDLES];
 
+static PngDecMainState* pngdec_main(CellPngDecMainHandle h)
+{
+    return h - 1u < PNGDEC_MAX_HANDLES && s_png_main[h - 1u].in_use ? &s_png_main[h - 1u] : NULL;
+}
+
+static PngDecSubState* pngdec_sub(CellPngDecSubHandle h)
+{
+    return h - 1u < PNGDEC_MAX_SUBHANDLES && s_png_sub[h - 1u].in_use ? &s_png_sub[h - 1u] : NULL;
+}
+
 static int pngdec_load_source(PngDecSubState* sub)
 {
     if (sub->src_data) return 0;
@@ -123,11 +133,32 @@ static void pngdec_free_source(PngDecSubState* sub)
     sub->src_allocated = 0;
 }
 
+s32 cellPngDecExtCreate(u32 mainHandle_addr, u32 threadInParam_addr, u32 threadOutParam_addr,
+                        u32 extThreadInParam_addr, u32 extThreadOutParam_addr)
+{
+    (void)extThreadInParam_addr;
+    (void)extThreadOutParam_addr;
+    if (!mainHandle_addr || !threadInParam_addr || !threadOutParam_addr)
+        return CELL_PNGDEC_ERROR_ARG;
+
+    for (u32 i = 0; i < PNGDEC_MAX_HANDLES; i++) {
+        if (!s_png_main[i].in_use) {
+            s_png_main[i].in_use = 1;
+            vm_write32(mainHandle_addr, i + 1u);
+            vm_write32(threadOutParam_addr, CELL_PNGDEC_CODEC_VERSION);
+            printf("[cellPngDec] ExtCreate -> handle %u\n", i + 1u);
+            return CELL_OK;
+        }
+    }
+    return CELL_PNGDEC_ERROR_FATAL;
+}
+
 s32 cellPngDecDestroy(CellPngDecMainHandle mainHandle)
 {
     printf("[cellPngDec] Destroy(handle=%u)\n", mainHandle);
 
-    if (mainHandle >= PNGDEC_MAX_HANDLES || !s_png_main[mainHandle].in_use)
+    PngDecMainState* main = pngdec_main(mainHandle);
+    if (!main)
         return CELL_PNGDEC_ERROR_ARG;
 
     for (u32 i = 0; i < PNGDEC_MAX_SUBHANDLES; i++) {
@@ -137,14 +168,14 @@ s32 cellPngDecDestroy(CellPngDecMainHandle mainHandle)
         }
     }
 
-    s_png_main[mainHandle].in_use = 0;
+    main->in_use = 0;
     return CELL_OK;
 }
 
 s32 cellPngDecOpen(CellPngDecMainHandle mainHandle,
                    u32 subHandle_addr, u32 src_addr, u32 openInfo_addr)
 {
-    if (mainHandle >= PNGDEC_MAX_HANDLES || !s_png_main[mainHandle].in_use)
+    if (!pngdec_main(mainHandle))
         return CELL_PNGDEC_ERROR_SEQ;
 
     if (!subHandle_addr || !src_addr)
@@ -174,7 +205,7 @@ s32 cellPngDecOpen(CellPngDecMainHandle mainHandle,
                        (u32)sub->src.streamPtr, sub->src.streamSize);
             }
 
-            vm_write32(subHandle_addr, i);
+            vm_write32(subHandle_addr, i + 1u);
             if (openInfo_addr)
                 vm_write32(openInfo_addr + 0, 0);
             return CELL_OK;
@@ -202,13 +233,12 @@ s32 cellPngDecReadHeader(CellPngDecMainHandle mainHandle,
     (void)mainHandle;
     printf("[cellPngDec] ReadHeader(sub=%u)\n", subHandle);
 
-    if (subHandle >= PNGDEC_MAX_SUBHANDLES || !s_png_sub[subHandle].in_use)
+    PngDecSubState* sub = pngdec_sub(subHandle);
+    if (!sub)
         return CELL_PNGDEC_ERROR_SEQ;
 
     if (!info_addr)
         return CELL_PNGDEC_ERROR_ARG;
-
-    PngDecSubState* sub = &s_png_sub[subHandle];
 
     if (pngdec_load_source(sub) < 0)
         return CELL_PNGDEC_ERROR_OPEN_FILE;
@@ -260,13 +290,13 @@ s32 cellPngDecSetParameter(CellPngDecMainHandle mainHandle,
 {
     (void)mainHandle;
 
-    if (subHandle >= PNGDEC_MAX_SUBHANDLES || !s_png_sub[subHandle].in_use)
+    PngDecSubState* sub = pngdec_sub(subHandle);
+    if (!sub)
         return CELL_PNGDEC_ERROR_SEQ;
 
     if (!inParam_addr || !outParam_addr)
         return CELL_PNGDEC_ERROR_ARG;
 
-    PngDecSubState* sub = &s_png_sub[subHandle];
     if (!sub->header_read)
         return CELL_PNGDEC_ERROR_SEQ;
 
@@ -318,13 +348,13 @@ s32 cellPngDecDecodeData(CellPngDecMainHandle mainHandle,
     (void)mainHandle;
     printf("[cellPngDec] DecodeData(sub=%u)\n", subHandle);
 
-    if (subHandle >= PNGDEC_MAX_SUBHANDLES || !s_png_sub[subHandle].in_use)
+    PngDecSubState* sub = pngdec_sub(subHandle);
+    if (!sub)
         return CELL_PNGDEC_ERROR_SEQ;
 
     if (!data_addr)
         return CELL_PNGDEC_ERROR_ARG;
 
-    PngDecSubState* sub = &s_png_sub[subHandle];
     if (!sub->header_read || !sub->param_set)
         return CELL_PNGDEC_ERROR_SEQ;
 
@@ -373,10 +403,11 @@ s32 cellPngDecClose(CellPngDecMainHandle mainHandle,
     (void)mainHandle;
     printf("[cellPngDec] Close(sub=%u)\n", subHandle);
 
-    if (subHandle >= PNGDEC_MAX_SUBHANDLES || !s_png_sub[subHandle].in_use)
+    PngDecSubState* sub = pngdec_sub(subHandle);
+    if (!sub)
         return CELL_PNGDEC_ERROR_SEQ;
 
-    pngdec_free_source(&s_png_sub[subHandle]);
-    s_png_sub[subHandle].in_use = 0;
+    pngdec_free_source(sub);
+    sub->in_use = 0;
     return CELL_OK;
 }

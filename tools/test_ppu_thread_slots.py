@@ -9,8 +9,6 @@ with tempfile.TemporaryDirectory(prefix='ppu-thread-slots-') as tmp:
     binary=Path(tmp)/('test.exe' if os.name=='nt' else 'test')
     if os.name=='nt':
         platform=[str(root/'runtime/memory/vm_track.c'),'-Wl,--gc-sections','-lsynchronization']
-    elif sys.platform=='darwin':
-        platform=[str(root/'runtime/platform/win32_compat.c'),'-Wl,-dead_strip']
     else:
         platform=[str(root/'runtime/platform/win32_compat.c'),'-Wl,--gc-sections','-pthread','-lm']
     subprocess.run([os.environ.get('CC','cc'),'-std=gnu17','-D_GNU_SOURCE','-O1','-UNDEBUG',

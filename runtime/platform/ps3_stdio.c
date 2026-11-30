@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define PS3_STDIO_BUF_BYTES        (64u * 1024u)
 #define PS3_STDIO_FLUSH_MS_DEFAULT 50u
@@ -21,9 +22,6 @@ static unsigned s_flush_ms = PS3_STDIO_FLUSH_MS_DEFAULT;
 static HANDLE   s_wake;
 static long     s_flush_req;
 static long     s_flush_done;
-
-static LPTOP_LEVEL_EXCEPTION_FILTER s_prev_filter;
-static void (*s_prev_abort)(int);
 
 static DWORD WINAPI ps3_stdio_flusher(LPVOID arg)
 {
@@ -63,6 +61,10 @@ static void ps3_stdio_at_exit(void)
     ps3_stdio_flush();
 }
 
+#ifdef _WIN32
+static void (*s_prev_abort)(int);
+static LPTOP_LEVEL_EXCEPTION_FILTER s_prev_filter;
+
 static void ps3_stdio_on_abort(int sig)
 {
     ps3_stdio_flush_crash();
@@ -77,6 +79,40 @@ static LONG WINAPI ps3_stdio_on_crash(EXCEPTION_POINTERS* ep)
     if (r != EXCEPTION_CONTINUE_EXECUTION) ps3_stdio_flush_crash();
     return r;
 }
+
+static void ps3_stdio_catch_crashes(void)
+{
+    void (*prev)(int) = signal(SIGABRT, ps3_stdio_on_abort);
+    s_prev_abort = (prev == SIG_ERR) ? NULL : prev;
+    s_prev_filter = SetUnhandledExceptionFilter(ps3_stdio_on_crash);
+}
+#else
+static const int s_crash_signals[] = { SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE };
+static struct sigaction s_prev_crash[sizeof s_crash_signals / sizeof *s_crash_signals];
+
+static void ps3_stdio_on_crash(int sig, siginfo_t* si, void* uc)
+{
+    ps3_stdio_flush_crash();
+    for (size_t i = 0; i < sizeof s_crash_signals / sizeof *s_crash_signals; i++) {
+        if (s_crash_signals[i] != sig) continue;
+        const struct sigaction prev = s_prev_crash[i];
+        if ((prev.sa_flags & SA_SIGINFO) && prev.sa_sigaction) { prev.sa_sigaction(sig, si, uc); return; }
+        if (prev.sa_handler && prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN) { prev.sa_handler(sig); return; }
+    }
+    signal(sig, SIG_DFL);
+}
+
+static void ps3_stdio_catch_crashes(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = ps3_stdio_on_crash;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (size_t i = 0; i < sizeof s_crash_signals / sizeof *s_crash_signals; i++)
+        sigaction(s_crash_signals[i], &sa, &s_prev_crash[i]);
+}
+#endif
 
 static unsigned ps3_stdio_env_ms(const char* name, unsigned def)
 {
@@ -122,9 +158,7 @@ void ps3_stdio_init(void)
     __atomic_store_n(&s_buffered, 1, __ATOMIC_RELEASE);
 
     atexit(ps3_stdio_at_exit);
-    void (*prev)(int) = signal(SIGABRT, ps3_stdio_on_abort);
-    s_prev_abort = (prev == SIG_ERR) ? NULL : prev;
-    s_prev_filter = SetUnhandledExceptionFilter(ps3_stdio_on_crash);
+    ps3_stdio_catch_crashes();
 
     fprintf(stderr, "[stdio] stdout/stderr buffered (%u KB each), flushed every %u ms"
                     " (PS3_STDIO_UNBUFFERED=1: unbuffered)\n",

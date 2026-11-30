@@ -21,10 +21,6 @@ extern "C" {
 #define CELL_GCM_MAX_LOCAL_REPORT_COUNT     2048
 #define CELL_GCM_MAX_MAIN_REPORT_COUNT      (1024 * 1024)
 
-s32 _cellGcmInitBody(u32 context, u32 cmdSize, u32 ioSize, u32 ioAddress);
-s32 cellGcmSetDisplayBuffer(u8 id, u32 offset, u32 pitch, u32 width, u32 height);
-u32 cellGcmGetLabelAddress(u8 index);
-
 #ifdef __cplusplus
 }
 #endif

@@ -30,8 +30,6 @@ typedef struct sys_event_queue_info {
     int          active;
     uint32_t     protocol;
     int32_t      type;
-    char         name[8];
-    uint64_t     key;
     sys_event_t  buffer[SYS_EVENT_QUEUE_BUF_MAX];
     int          capacity;
     int          head;
@@ -72,7 +70,6 @@ typedef struct sys_event_flag_info {
     int               active;
     uint32_t          protocol;
     uint32_t          type;
-    char              name[8];
     volatile uint64_t pattern;
     ps3_waitq         q;
 } __attribute__((aligned(64))) sys_event_flag_info;

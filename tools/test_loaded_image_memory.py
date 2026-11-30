@@ -43,7 +43,7 @@ def main():
                         '-ffunction-sections', '-fdata-sections', '-c',
                         str(ROOT / 'runtime/syscalls/sys_memory.c'), '-o', str(obj)],
                        check=True, timeout=60)
-        flags = ['-Wl,-dead_strip'] if sys.platform == 'darwin' else ['-Wl,--gc-sections', '-pthread', '-ldl']
+        flags = ['-Wl,--gc-sections', '-pthread', '-ldl']
         binary = tmp / 'fixture'
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O1',
                         '-ffunction-sections', '-fdata-sections',

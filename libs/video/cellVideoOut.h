@@ -86,16 +86,6 @@ typedef struct CellVideoOutDeviceInfo {
 _Static_assert(sizeof(CellVideoOutColorInfo) == 20, "CellVideoOutColorInfo layout");
 _Static_assert(sizeof(CellVideoOutDeviceInfo) == 456, "CellVideoOutDeviceInfo layout");
 
-s32 cellVideoOutGetResolution(u32 resolutionId, CellVideoOutResolution* resolution);
-
-s32 cellVideoOutConfigure(u32 videoOut, CellVideoOutConfiguration* config,
-                            void* option, u32 waitForEvent);
-
-s32 cellVideoOutGetDeviceInfo(u32 videoOut, u32 deviceIndex,
-                               CellVideoOutDeviceInfo* info);
-
-s32 cellVideoOutGetNumberOfDevice(u32 videoOut);
-
 #ifdef __cplusplus
 }
 #endif

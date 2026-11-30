@@ -32,29 +32,6 @@ extern void spu_raw_note_image(uint32_t src_ea, uint32_t entry);
 
 extern uint8_t* vm_base;
 
-static int64_t sys_tty_write(ppu_context* ctx)
-{
-    uint32_t ch     = (uint32_t)ctx->gpr[3];
-    uint32_t buf_ea = (uint32_t)ctx->gpr[4];
-    uint32_t len    = (uint32_t)ctx->gpr[5];
-    uint32_t pwr_ea = (uint32_t)ctx->gpr[6];
-
-    (void)ch;
-
-    if (buf_ea && len > 0 && vm_base) {
-        fwrite(vm_base + buf_ea, 1, len, stderr);
-        fflush(stderr);
-    }
-
-    if (pwr_ea && vm_base) {
-        uint32_t be_len = ((len >> 24) & 0xFF) | ((len >> 8) & 0xFF00) |
-                          ((len << 8) & 0xFF0000) | ((len << 24) & 0xFF000000);
-        memcpy(vm_base + pwr_ea, &be_len, 4);
-    }
-
-    return 0;
-}
-
 static int64_t sys_tty_read(ppu_context* ctx)
 {
     uint32_t prd_ea = (uint32_t)ctx->gpr[6];
@@ -65,11 +42,7 @@ static int64_t sys_tty_read(ppu_context* ctx)
     return 0;
 }
 
-#define SYS_TTY_READ   402
-#define SYS_TTY_WRITE  403
-
 #define SPU_GROUP_STATE_INITIALIZED  0
-#define SPU_GROUP_STATE_READY        1
 #define SPU_GROUP_STATE_RUNNING      2
 #define SPU_GROUP_STATE_STOPPED      3
 
@@ -115,7 +88,6 @@ typedef struct {
     uint32_t            pending_inmbox;
     uint8_t*            local_store;
     uint32_t            connected_queue;
-    uint32_t            connect_spup;
     struct { uint32_t spup; uint32_t queue; } evt_bind[8];
     int                 evt_bind_n;
 } spu_thread_t;
@@ -595,10 +567,7 @@ static int64_t sys_spu_thread_group_join_handler(ppu_context* ctx)
         ctx->gpr[3] = 0;
         return 0;
     }
-    if (g->state == SPU_GROUP_STATE_INITIALIZED ||
-        g->state == SPU_GROUP_STATE_READY) {
-        g->state = SPU_GROUP_STATE_STOPPED;
-    }
+    if (g->state == SPU_GROUP_STATE_INITIALIZED) g->state = SPU_GROUP_STATE_STOPPED;
 
     const int wait = g->state == SPU_GROUP_STATE_RUNNING;
     int32_t worst = 0;
@@ -940,7 +909,7 @@ static int64_t sys_spu_thread_connect_event_handler(ppu_context* ctx)
     spu_thread_t* t = spu_find_thread(tid);
     uint32_t spup = (uint32_t)ctx->gpr[6];
     if (t) {
-        if (!t->connected_queue) { t->connected_queue = eq; t->connect_spup = spup; }
+        if (!t->connected_queue) t->connected_queue = eq;
         AcquireSRWLockExclusive(&s_spu_port_lock);
         int slot = -1;
         for (int i = 0; i < t->evt_bind_n; i++)
@@ -1360,8 +1329,6 @@ static int64_t sys_spu_thread_get_spu_cfg_handler(ppu_context* ctx)
     return 0;
 }
 
-extern void vm_write64(uint64_t a, uint64_t v);
-
 
 
 static int64_t sys_spu_thread_stub(ppu_context* ctx)
@@ -1388,8 +1355,6 @@ static int64_t sys_usbd_receive_event_handler(ppu_context* ctx)
 
 void lv2_register_all_syscalls(lv2_syscall_table* tbl)
 {
-    lv2_syscall_table_init(tbl);
-
     lv2_syscall_register(tbl, SYS_PROCESS_GETPID, sys_process_getpid_handler);
     lv2_syscall_register(tbl, SYS_PROCESS_EXIT3,  sys_process_exit_handler);
     lv2_syscall_register(tbl, SYS_PROCESS_EXIT,   sys_process_exit_handler);
@@ -1415,17 +1380,12 @@ void lv2_register_all_syscalls(lv2_syscall_table* tbl)
 
     sys_raw_spu_init(tbl);
 
-    lv2_syscall_register(tbl, SYS_TTY_READ,  sys_tty_read);
-    lv2_syscall_register(tbl, SYS_TTY_WRITE, sys_tty_write);
-    lv2_syscall_register(tbl, 988, sys_tty_write);
+    lv2_syscall_register(tbl, SYS_TTY_READ, sys_tty_read);
 
     lv2_syscall_register(tbl, 872, sys_ss_get_open_psid_handler);
 
-    lv2_syscall_register(tbl, 25, sys_process_get_sdk_version_handler);
-
     lv2_syscall_register(tbl, 540, sys_usbd_receive_event_handler);
 
-    lv2_syscall_register(tbl, 169,                            sys_spu_thread_stub);
     lv2_syscall_register(tbl, SYS_SPU_INITIALIZE,             sys_spu_initialize_handler);
     lv2_syscall_register(tbl, SYS_SPU_IMAGE_OPEN,             sys_spu_image_open_handler);
     lv2_syscall_register(tbl, SYS_SPU_IMAGE_IMPORT,           sys_spu_image_import_handler);
@@ -1465,17 +1425,12 @@ lv2_syscall_table g_lv2_syscalls;
 
 extern void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
 
-#define LV2_HLE_BRIDGE(fn_name, handler)                                       static void fn_name(ppu_context* ctx) { (void)handler(ctx); }
-
-LV2_HLE_BRIDGE(hle_sys_spu_image_import, sys_spu_image_import_handler)
-LV2_HLE_BRIDGE(hle_sys_spu_image_open,   sys_spu_image_open_handler)
+static void hle_sys_spu_image_open(ppu_context* ctx) { (void)sys_spu_image_open_handler(ctx); }
 
 void lv2_init_syscalls(void)
 {
     lv2_register_all_syscalls(&g_lv2_syscalls);
 
-    ps3_hle_register_ctx(ps3_compute_nid("sys_spu_image_import"),
-                         "sys_spu_image_import", hle_sys_spu_image_import);
     ps3_hle_register_ctx(ps3_compute_nid("sys_spu_image_open"),
                          "sys_spu_image_open",   hle_sys_spu_image_open);
 }
@@ -1486,7 +1441,7 @@ int lv2_try_syscall(ppu_context* ctx)
     if (num >= LV2_SYSCALL_MAX)
         return 0;
     lv2_syscall_fn h = g_lv2_syscalls.handlers[num];
-    if (!h || h == lv2_syscall_unimplemented)
+    if (!h)
         return 0;
     ctx->gpr[3] = (uint64_t)h(ctx);
     return 1;

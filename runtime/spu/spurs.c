@@ -154,24 +154,10 @@ static void ll_commit(spu_context* c, uint32_t ea, uint32_t lsa)
     spu_rsx_window_check(ea, MFC_ATOMIC_LINE);
 }
 
-static inline int line_differs_128(const uint8_t* a, const uint8_t* b)
-{
-#ifdef __AVX2__
-    const __m256i d0 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 0)), _mm256_loadu_si256((const __m256i*)(b + 0)));
-    const __m256i d1 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 32)), _mm256_loadu_si256((const __m256i*)(b + 32)));
-    const __m256i d2 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 64)), _mm256_loadu_si256((const __m256i*)(b + 64)));
-    const __m256i d3 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 96)), _mm256_loadu_si256((const __m256i*)(b + 96)));
-    const __m256i any = _mm256_or_si256(_mm256_or_si256(d0, d1), _mm256_or_si256(d2, d3));
-    return !_mm256_testz_si256(any, any);
-#else
-    return memcmp(a, b, MFC_ATOMIC_LINE) != 0;
-#endif
-}
-
 static void ll_commit_changed(spu_context* c, uint32_t ea, uint32_t lsa)
 {
     ea &= ~127u;
-    if (line_differs_128(vm_base + ea, c->ls + lsa)) {
+    if (spu_line_differs_128(vm_base + ea, c->ls + lsa)) {
         ll_commit(c, ea, lsa);
         return;
     }

@@ -91,6 +91,8 @@ bool blend_enabled(const frontend& f, uint32_t k)
     return k == 0 ? f.r(rsx::M_BLEND_ENABLE) != 0 : ((f.r(rsx::M_BLEND_ENABLE_MRT) >> k) & 1u) != 0;
 }
 
+}
+
 float half_to_float(uint16_t h)
 {
     const uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
@@ -110,8 +112,6 @@ float half_to_float(uint16_t h)
     float out;
     std::memcpy(&out, &bits, sizeof out);
     return out;
-}
-
 }
 
 void fill_pipeline_state(const frontend& f, const vk_device& d, const draw_target& t, uint32_t prim, pipeline_key& key)

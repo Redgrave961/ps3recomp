@@ -296,20 +296,6 @@ static uint32_t spu_coh_free_slots(uint32_t line, unsigned n)
     return s > k ? s - k : 0u;
 }
 
-static inline int spu_coh_line_differs_128(const uint8_t* a, const uint8_t* b)
-{
-#ifdef __AVX2__
-    const __m256i d0 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 0)), _mm256_loadu_si256((const __m256i*)(b + 0)));
-    const __m256i d1 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 32)), _mm256_loadu_si256((const __m256i*)(b + 32)));
-    const __m256i d2 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 64)), _mm256_loadu_si256((const __m256i*)(b + 64)));
-    const __m256i d3 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 96)), _mm256_loadu_si256((const __m256i*)(b + 96)));
-    const __m256i any = _mm256_or_si256(_mm256_or_si256(d0, d1), _mm256_or_si256(d2, d3));
-    return !_mm256_testz_si256(any, any);
-#else
-    return memcmp(a, b, MFC_ATOMIC_LINE) != 0;
-#endif
-}
-
 static void spu_coh_scan(uint32_t line, const void* self, int written)
 {
     uint32_t slots = ~0u;
@@ -332,7 +318,7 @@ static void spu_coh_scan(uint32_t line, const void* self, int written)
         if (r & SPU_RESV_BY_CONTENT) {
             need = g_spu_idle_wake ? g_spu_idle_wake(c, vm_base + line) : 2;
             if (!need) continue;
-            if (!spu_coh_line_differs_128(vm_base + line, c->resv_line)) continue;
+            if (!spu_line_differs_128(vm_base + line, c->resv_line)) continue;
             if (need == 1) {
                 if (__atomic_load_n(&c->idle_claim, __ATOMIC_RELAXED) == (line | 1u)) continue;
                 if (slots == ~0u) slots = spu_coh_free_slots(line, n);

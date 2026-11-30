@@ -64,7 +64,7 @@ class Pipeline(unittest.TestCase):
         runtime = TOOLS.parent / 'runtime' / 'spu'
         workload = (runtime / 'spu_workload.c').read_text()
         workload = workload[workload.index('uint64_t spu_workload_fingerprint('):]
-        (self.root / 'workload.c').write_text('#include "spu_workload.h"\n#include <stdio.h>\n#include <string.h>\n' + workload)
+        (self.root / 'workload.c').write_text('#include "spu_workload.h"\n#include "../../include/ps3emu/endian.h"\n#include <stdio.h>\n#include <string.h>\n' + workload)
         channels = (runtime / 'spu_channels.c').read_text()
         channels = channels[channels.index('typedef void (*spu_fn)'):
                             channels.index('int spu_image_of_function(')]

@@ -51,6 +51,7 @@ struct dynamic_cache {
     bool stencil_set = false;
 };
 
+float half_to_float(uint16_t h);
 void fill_pipeline_state(const rsx::frontend& f, const vk_device& d, const draw_target& t, uint32_t prim, pipeline_key& key);
 void set_dynamic_state(VkCommandBuffer cmd, const rsx::frontend& f, const vk_device& d, const pipelines& p, const draw_target& t,
                        uint32_t prim, bool restart, const pipeline_key& key, dynamic_cache& cache);

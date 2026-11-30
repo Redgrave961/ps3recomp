@@ -66,7 +66,6 @@ static inline int32_t spu_run_lifted_job_abi(spu_lifted_entry_fn entry,
     }
     spu_mfc_release(&ctx);
     spu_coh_unregister(&ctx);
-    spu_mfc_release(&ctx);
     if (local_store) memcpy(local_store, ctx.ls, SPU_LS_SIZE);
     return 0;
 }

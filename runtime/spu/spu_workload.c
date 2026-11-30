@@ -1,4 +1,5 @@
 #include "spu_workload.h"
+#include "../../include/ps3emu/endian.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -21,7 +22,6 @@ typedef struct {
     uint64_t            fp;
     spu_lifted_entry_fn fn;
     int                 image_id;
-    const char*         name;
     uint32_t            size, var_off, var_len;
 } spu_workload_entry;
 
@@ -36,7 +36,6 @@ void spu_workload_register_img(uint64_t fingerprint, spu_lifted_entry_fn fn,
         if (s_registry[i].fp == fingerprint) {
             s_registry[i].fn       = fn;
             s_registry[i].image_id = image_id;
-            s_registry[i].name     = name;
             return;
         }
     }
@@ -48,7 +47,6 @@ void spu_workload_register_img(uint64_t fingerprint, spu_lifted_entry_fn fn,
     s_registry[s_registry_count].fp       = fingerprint;
     s_registry[s_registry_count].fn       = fn;
     s_registry[s_registry_count].image_id = image_id;
-    s_registry[s_registry_count].name     = name;
     s_registry_count++;
 }
 
@@ -117,12 +115,6 @@ spu_lifted_entry_fn spu_workload_find_img_masked(const void* data, size_t n,
 
 unsigned spu_workload_count(void) { return s_registry_count; }
 
-static uint16_t rd_be16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
-static uint32_t rd_be32(const uint8_t* p)
-{
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8)  |  (uint32_t)p[3];
-}
-
 int spu_elf_load_to_ls(const uint8_t* image, size_t image_size, uint8_t* ls, uint32_t* entry_out)
 {
     if (!image || !ls || image_size < 0x34) return 0;
@@ -132,10 +124,10 @@ int spu_elf_load_to_ls(const uint8_t* image, size_t image_size, uint8_t* ls, uin
     if (image[4] != 1 || image[5] != 2)
         return 0;
 
-    uint32_t e_entry     = rd_be32(image + 0x18);
-    uint32_t e_phoff     = rd_be32(image + 0x1C);
-    uint16_t e_phentsize = rd_be16(image + 0x2A);
-    uint16_t e_phnum     = rd_be16(image + 0x2C);
+    uint32_t e_entry     = ps3_be32(image + 0x18);
+    uint32_t e_phoff     = ps3_be32(image + 0x1C);
+    uint16_t e_phentsize = ps3_be16(image + 0x2A);
+    uint16_t e_phnum     = ps3_be16(image + 0x2C);
     if (e_phentsize < 0x20) e_phentsize = 0x20;
 
     for (uint16_t i = 0; i < e_phnum; i++) {
@@ -143,12 +135,12 @@ int spu_elf_load_to_ls(const uint8_t* image, size_t image_size, uint8_t* ls, uin
         if (po + 0x20 > image_size) break;
         const uint8_t* ph = image + po;
 
-        uint32_t p_type   = rd_be32(ph + 0x00);
+        uint32_t p_type   = ps3_be32(ph + 0x00);
         if (p_type != 1) continue;
-        uint32_t p_offset = rd_be32(ph + 0x04);
-        uint32_t p_vaddr  = rd_be32(ph + 0x08);
-        uint32_t p_filesz = rd_be32(ph + 0x10);
-        uint32_t p_memsz  = rd_be32(ph + 0x14);
+        uint32_t p_offset = ps3_be32(ph + 0x04);
+        uint32_t p_vaddr  = ps3_be32(ph + 0x08);
+        uint32_t p_filesz = ps3_be32(ph + 0x10);
+        uint32_t p_memsz  = ps3_be32(ph + 0x14);
 
         if ((uint64_t)p_vaddr + p_memsz > SPU_LS_SIZE)            return 0;
         if ((uint64_t)p_offset + p_filesz > image_size)          return 0;
@@ -168,29 +160,29 @@ size_t spu_elf_image_size(const uint8_t* image, size_t max_avail)
         return 0;
     if (image[4] != 1 || image[5] != 2) return 0;
 
-    uint32_t e_phoff     = rd_be32(image + 0x1C);
-    uint32_t e_shoff     = rd_be32(image + 0x20);
-    uint16_t e_phentsize = rd_be16(image + 0x2A);
-    uint16_t e_phnum     = rd_be16(image + 0x2C);
-    uint16_t e_shentsize = rd_be16(image + 0x2E);
-    uint16_t e_shnum     = rd_be16(image + 0x30);
+    uint32_t e_phoff     = ps3_be32(image + 0x1C);
+    uint32_t e_shoff     = ps3_be32(image + 0x20);
+    uint16_t e_phentsize = ps3_be16(image + 0x2A);
+    uint16_t e_phnum     = ps3_be16(image + 0x2C);
+    uint16_t e_shentsize = ps3_be16(image + 0x2E);
+    uint16_t e_shnum     = ps3_be16(image + 0x30);
 
     uint64_t end = (uint64_t)e_shoff + (uint64_t)e_shnum * e_shentsize;
 
     for (uint16_t k = 0; k < e_phnum; k++) {
         size_t po = (size_t)e_phoff + (size_t)k * e_phentsize;
         if (po + 0x14 > max_avail) break;
-        uint32_t p_offset = rd_be32(image + po + 0x04);
-        uint32_t p_filesz = rd_be32(image + po + 0x10);
+        uint32_t p_offset = ps3_be32(image + po + 0x04);
+        uint32_t p_filesz = ps3_be32(image + po + 0x10);
         uint64_t e = (uint64_t)p_offset + p_filesz;
         if (e > end) end = e;
     }
     for (uint16_t k = 0; k < e_shnum; k++) {
         size_t so = (size_t)e_shoff + (size_t)k * e_shentsize;
         if (so + 0x18 > max_avail) break;
-        uint32_t sh_type   = rd_be32(image + so + 0x04);
-        uint32_t sh_offset = rd_be32(image + so + 0x10);
-        uint32_t sh_size   = rd_be32(image + so + 0x14);
+        uint32_t sh_type   = ps3_be32(image + so + 0x04);
+        uint32_t sh_offset = ps3_be32(image + so + 0x10);
+        uint32_t sh_size   = ps3_be32(image + so + 0x14);
         if (sh_type != 8) {
             uint64_t e = (uint64_t)sh_offset + sh_size;
             if (e > end) end = e;

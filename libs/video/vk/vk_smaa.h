@@ -1,6 +1,11 @@
 #pragma once
 
 #include "vk_device.h"
+#include "../rsx_spirv.h"
+
+#include <iterator>
+#include <utility>
+#include <vector>
 
 namespace vk {
 
@@ -14,9 +19,7 @@ public:
     bool create(vk_device& d, VkPipelineCache cache = VK_NULL_HANDLE);
     void destroy();
     void release_targets();
-
-    bool has_staging() const { return m_lut_stage != VK_NULL_HANDLE; }
-    void retire_staging(uint64_t completed);
+    void collect(uint64_t reached);
 
     output record(VkCommandBuffer cmd, VkImageView src_view, VkFormat src_format, uint32_t width, uint32_t height,
                   bool for_sample, uint64_t submit_ticket,
@@ -34,11 +37,14 @@ private:
 
     bool create_image(tex& out, VkFormat format, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImageAspectFlags view_aspect);
     void destroy_image(tex& t);
+    void retire(tex& t);
     bool ensure_targets(uint32_t w, uint32_t h, VkFormat out_format, bool need_out);
-    void destroy_targets();
-    bool ensure_blend_pipeline(VkFormat out_format);
-    bool ensure_downscale_pipeline(VkFormat dst_format);
+    VkPipeline blend_pipeline(VkFormat format);
     bool upload_luts(VkCommandBuffer cmd, uint64_t submit_ticket);
+    bool create_downscale();
+
+    static constexpr VkFormat k_down_formats[] = { VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_FORMAT_B8G8R8A8_UNORM,
+                                                   VK_FORMAT_R8G8B8A8_UNORM };
 
     vk_device* m_d = nullptr;
     VkPipelineCache m_cache = VK_NULL_HANDLE;
@@ -51,14 +57,10 @@ private:
     VkShaderModule m_weight_fs = VK_NULL_HANDLE;
     VkShaderModule m_blend_vs = VK_NULL_HANDLE;
     VkShaderModule m_blend_fs = VK_NULL_HANDLE;
-    VkShaderModule m_down_vs = VK_NULL_HANDLE;
-    VkShaderModule m_down_fs = VK_NULL_HANDLE;
     VkPipeline m_pipe_edge = VK_NULL_HANDLE;
     VkPipeline m_pipe_weight = VK_NULL_HANDLE;
-    VkPipeline m_pipe_blend = VK_NULL_HANDLE;
-    VkPipeline m_pipe_down = VK_NULL_HANDLE;
-    VkFormat m_blend_format = VK_FORMAT_UNDEFINED;
-    VkFormat m_down_format = VK_FORMAT_UNDEFINED;
+    std::vector<std::pair<VkFormat, VkPipeline>> m_pipe_blend;
+    VkPipeline m_pipe_down[std::size(k_down_formats)][RSX_SPV_SSAA_MITCHELL8 + 1] = {};
 
     VkFormat m_stencil_format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags m_stencil_aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -77,6 +79,8 @@ private:
     tex m_blend;
     tex m_stencil;
     tex m_out;
+    uint64_t m_used = 0;
+    std::vector<std::pair<uint64_t, tex>> m_retired;
 };
 
 }

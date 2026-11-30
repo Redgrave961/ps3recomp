@@ -13,7 +13,7 @@ if sys.platform == "win32":
 root = Path(__file__).resolve().parents[1]
 env = {key: value for key, value in os.environ.items()
        if not key.startswith("MSGDIALOG_")}
-gc_flag = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
+gc_flag = "-Wl,--gc-sections"
 with tempfile.TemporaryDirectory(prefix="dialog-abort-") as temporary:
     binary = Path(temporary) / "test_dialog_abort"
     subprocess.run([

@@ -8,9 +8,6 @@ uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel);
 
 #include "spu_interp_tables.inc"
 
-uint32_t g_spu_pending_evt[3];
-int      g_spu_pending_evt_valid;
-
 typedef struct {
     spu_op   op;
     uint8_t  rt, ra, rb, rc, ch;
@@ -289,9 +286,6 @@ static int spu_step(spu_context* ctx) {
     return 0;
 }
 
-uint32_t g_spu_interp_last_pc = 0;
-uint64_t g_spu_interp_steps   = 0;
-
 uint32_t spu_interp_run(spu_context* ctx, uint32_t start_lsa) {
     return spu_interp_run_until(ctx, start_lsa, 0);
 }
@@ -299,25 +293,9 @@ uint32_t spu_interp_run(spu_context* ctx, uint32_t start_lsa) {
 uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa) {
     ctx->pc = start_lsa & 0x3FFFC;
     ctx->status = SPU_STATUS_RUNNING;
-    uint64_t steps = 0;
     for (;;) {
-        if (ctx->image_id >= 0 && ((stop_lsa && ctx->pc == stop_lsa) || spu_lifted_lookup(ctx, ctx->pc))) { g_spu_interp_steps = steps; g_spu_interp_last_pc = ctx->pc; return ctx->pc; }
-        g_spu_interp_last_pc = ctx->pc;
-        steps++;
-        if (spu_step(ctx)) {
-            if (ctx->stop_code == 0x110 && g_spu_pending_evt_valid) {
-                spu_channel_read(&ctx->ch_out_mbox);
-                ctx->rcv_evt[0] = 0;
-                ctx->rcv_evt[1] = g_spu_pending_evt[0];
-                ctx->rcv_evt[2] = g_spu_pending_evt[1];
-                ctx->rcv_evt[3] = g_spu_pending_evt[2];
-                ctx->rcv_evt_n = 4; ctx->rcv_evt_i = 0;
-                g_spu_pending_evt_valid = 0;
-                ctx->status = SPU_STATUS_RUNNING;
-                continue;
-            }
-            g_spu_interp_steps = steps;
-            return ctx->stop_code; }
+        if (ctx->image_id >= 0 && ((stop_lsa && ctx->pc == stop_lsa) || spu_lifted_lookup(ctx, ctx->pc))) return ctx->pc;
+        if (spu_step(ctx)) return ctx->stop_code;
     }
 }
 

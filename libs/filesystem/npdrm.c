@@ -393,9 +393,9 @@ fail:
     return NULL;
 }
 
-npdrm_file* npdrm_open(ps3_vfile* f)
+npdrm_file* npdrm_open(ps3_vfile* f, const char* exdata_host_dir)
 {
-    return npdrm_open_ex(f, NULL, NULL);
+    return npdrm_open_ex(f, exdata_host_dir, NULL);
 }
 
 static int needs_rap(ps3_vfile* f, char cid_out[49])
@@ -465,7 +465,7 @@ int npdrm_license_available(const char* host_path, const uint8_t* klicensee)
     ps3_vfile* f = ps3_vfile_open(host_path, "rb");
     if (!f) return (int)NPDRM_ERROR_IO;
     if (!npdrm_is_npd(f)) { ps3_vfile_close(f); return 0; }
-    npdrm_file* d = npdrm_open(f);
+    npdrm_file* d = npdrm_open(f, NULL);
     if (!d) {
         uint8_t hdr[0x10];
         const int license2 = ps3_vfile_seek(f, 0, SEEK_SET) == 0 && ps3_vfile_read(hdr, 0x10, f) == 0x10 && (ps3_be32(hdr + 8) & 3) != 3;

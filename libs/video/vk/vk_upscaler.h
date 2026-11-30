@@ -51,6 +51,7 @@ private:
     };
 
     void retire(std::function<void()> release);
+    void retire_async(std::function<void()> release);
     bool init_mv_pipeline(VkPipelineCache cache);
     struct work_image {
         VkImage image = VK_NULL_HANDLE;
@@ -81,6 +82,7 @@ private:
     vk_device* m_d = nullptr;
     const uint64_t* m_submitted = nullptr;
     std::deque<std::pair<uint64_t, std::function<void()>>> m_retired;
+    std::deque<std::pair<uint64_t, std::function<void()>>> m_retired_async;
     VkSampler m_sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_mv_set = VK_NULL_HANDLE;
     VkPipelineLayout m_mv_layout = VK_NULL_HANDLE;

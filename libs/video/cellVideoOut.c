@@ -3,7 +3,6 @@
 #include "../../runtime/ppu/ppu_memory.h"
 #include <stdio.h>
 #include <string.h>
-#include <stdint.h>
 
 static u8  s_resolution_id  = CELL_VIDEO_OUT_RESOLUTION_720;
 static u8  s_color_format   = CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8R8G8B8;

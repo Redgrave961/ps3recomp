@@ -35,7 +35,6 @@ u32 rsx_vk_mouse_input(int* wheel, float* travel);
 u32 rsx_vk_display_modes(rsx_vk_mode* out, u32 capacity);
 int rsx_vk_desktop_mode(rsx_vk_mode* out);
 void rsx_vk_on_display_modes(void (*listener)(void));
-void rsx_vk_window_size(u32* w, u32* h);
 void rsx_vk_on_window_resize(void (*listener)(u32 w, u32 h));
 void rsx_vk_resize_window(u32 w, u32 h);
 

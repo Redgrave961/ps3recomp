@@ -6,7 +6,6 @@
 #include "../../codec/stb_image.h"
 #include "ps3emu/thread_name.h"
 
-#define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "../../../third_party/stb/stb_truetype.h"
 
@@ -481,8 +480,8 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& o
     const float head_scale = has_font ? stbtt_ScaleForPixelHeight(&font, head_px) : head_px;
     const float title_scale = has_font ? stbtt_ScaleForPixelHeight(&font, title_px) : title_px;
 
-    int f_ascent = 0, f_descent = 0, f_linegap = 0;
-    if (has_font) stbtt_GetFontVMetrics(&font, &f_ascent, &f_descent, &f_linegap);
+    int f_ascent = 0;
+    if (has_font) stbtt_GetFontVMetrics(&font, &f_ascent, nullptr, nullptr);
     const int head_asc = (int)std::lround(f_ascent * head_scale);
     const int title_asc = (int)std::lround(f_ascent * title_scale);
 

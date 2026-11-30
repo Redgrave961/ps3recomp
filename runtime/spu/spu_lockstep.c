@@ -131,7 +131,6 @@ static int ls_any_other_active(int after)
 static void ls_acquire_locked(spu_context* ctx)
 {
     uint64_t now = ls_now_ns();
-    ctx->dec_start_tb += (now - ctx->lockstep_release_tb);
     s_holder = ctx;
     s_holder_acquired_ns = now;
 }
@@ -152,7 +151,6 @@ static int ls_release_locked(spu_context* ctx, int keep_runnable)
     }
 
     if (idx >= 0) s_ring[idx].runnable = keep_runnable;
-    ctx->lockstep_release_tb = now;
 
     if (s_holder != ctx) return 0;
 
@@ -172,7 +170,6 @@ void yz_lockstep_register(spu_context* ctx)
 
     LS_LOCK();
     ctx->lockstep_quantum_ctr = 0;
-    ctx->lockstep_release_tb = ls_now_ns();
 
     int idx = -1;
     for (int i = 0; i < s_ring_count; i++) if (!s_ring[i].active) { idx = i; break; }

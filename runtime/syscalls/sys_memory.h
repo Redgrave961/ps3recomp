@@ -36,14 +36,11 @@ typedef struct sys_mem_container_info {
 typedef struct sys_mmapper_shared_info {
     int      active;
     uint32_t size;
-    uint32_t addr;
-    uint64_t key;
 } sys_mmapper_shared_info;
 
 extern sys_mem_alloc_info       g_sys_mem_allocs[SYS_MEMORY_ALLOC_MAX];
 extern sys_mem_container_info   g_sys_mem_containers[SYS_MEMORY_CONTAINER_MAX];
 extern sys_mmapper_shared_info  g_sys_mmapper_shared[SYS_MMAPPER_SHARED_MAX];
-extern uint32_t                 g_sys_mem_bump_ptr;
 
 int64_t sys_memory_allocate(ppu_context* ctx);
 int64_t sys_memory_free(ppu_context* ctx);

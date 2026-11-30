@@ -61,9 +61,9 @@ enum {
 };
 
 enum {
-    GL_Trunc = 3, GL_FAbs = 4, GL_FSign = 6, GL_Floor = 8, GL_Fract = 10, GL_Sin = 13, GL_Cos = 14,
-    GL_Pow = 26, GL_Exp = 27, GL_Exp2 = 29, GL_Log2 = 30, GL_Sqrt = 31, GL_UMin = 38,
-    GL_SMin = 39, GL_UMax = 41, GL_SMax = 42, GL_FMix = 46, GL_Fma = 50,
+    GL_Trunc = 3, GL_FAbs = 4, GL_FSign = 6, GL_Floor = 8, GL_Ceil = 9, GL_Fract = 10, GL_Sin = 13, GL_Cos = 14,
+    GL_Pow = 26, GL_Exp = 27, GL_Exp2 = 29, GL_Log2 = 30, GL_Sqrt = 31, GL_FMin = 37, GL_UMin = 38,
+    GL_SMin = 39, GL_FMax = 40, GL_UMax = 41, GL_SMax = 42, GL_FClamp = 43, GL_FMix = 46, GL_SmoothStep = 49, GL_Fma = 50,
     GL_PackSnorm4x8 = 54, GL_PackUnorm4x8 = 55, GL_PackUnorm2x16 = 57, GL_PackHalf2x16 = 58,
     GL_UnpackUnorm2x16 = 61, GL_UnpackHalf2x16 = 62, GL_UnpackSnorm4x8 = 63, GL_UnpackUnorm4x8 = 64,
     GL_Length = 66, GL_Normalize = 69, GL_Reflect = 71, GL_NMin = 79, GL_NMax = 80, GL_NClamp = 81
@@ -277,6 +277,12 @@ static u32 cv2(spv* s, float a, float b)
 {
     u32 m[2] = { cf(s, a), cf(s, b) };
     return intern(s, OpConstantComposite, tv2(s), m, 2, 0);
+}
+static u32 cv3s(spv* s, float a)
+{
+    u32 c = cf(s, a);
+    u32 m[3] = { c, c, c };
+    return intern(s, OpConstantComposite, tv3(s), m, 3, 0);
 }
 static u32 cu4(spv* s, u32 a, u32 b, u32 c, u32 d)
 {
@@ -3198,7 +3204,7 @@ int rsx_spv_box_down(rsx_spv_blob* out)
     return spv_finish(s, 5, caps, 1, mainid, NULL, 0, out);
 }
 
-int rsx_spv_box_down_vs(rsx_spv_blob* out)
+static int fullscreen_vs(int with_uv, rsx_spv_blob* out)
 {
     spv* s = spv_begin();
     if (!s) return -1;
@@ -3207,11 +3213,17 @@ int rsx_spv_box_down_vs(rsx_spv_blob* out)
     deco1(s, vidx, DEC_BuiltIn, BI_VertexIndex);
     u32 posv = gvar(s, tv4(s), SC_Output, 0);
     deco1(s, posv, DEC_BuiltIn, BI_Position);
+    u32 uvv = 0;
+    if (with_uv) {
+        uvv = gvar(s, tv2(s), SC_Output, 0);
+        deco1(s, uvv, DEC_Location, 0);
+    }
 
     fn_begin(s, mainid);
     u32 vid = ld(s, tu(s), vidx);
     u32 u = I(s, OpConvertUToF, tf(s), uand(s, tu(s), ushl(s, tu(s), vid, cu(s, 1)), cu(s, 2)));
     u32 v = I(s, OpConvertUToF, tf(s), uand(s, tu(s), vid, cu(s, 2)));
+    if (with_uv) st(s, uvv, I(s, OpCompositeConstruct, tv2(s), u, v));
     u32 px = fsub(s, tf(s), fmul(s, tf(s), u, cf(s, 2.f)), cf(s, 1.f));
     u32 py = fsub(s, tf(s), fmul(s, tf(s), v, cf(s, 2.f)), cf(s, 1.f));
     st(s, posv, I(s, OpCompositeConstruct, tv4(s), px, py, cf(s, 0.f), cf(s, 1.f)));
@@ -3220,6 +3232,10 @@ int rsx_spv_box_down_vs(rsx_spv_blob* out)
     const u32 caps[1] = { 1 };
     return spv_finish(s, 0, caps, 1, mainid, NULL, 0, out);
 }
+
+int rsx_spv_box_down_vs(rsx_spv_blob* out) { return fullscreen_vs(0, out); }
+
+int rsx_spv_ssaa_vs(rsx_spv_blob* out) { return fullscreen_vs(1, out); }
 
 int rsx_spv_box_down_fs(int scale, rsx_spv_blob* out)
 {
@@ -3442,8 +3458,6 @@ int rsx_spv_motion_vectors(rsx_spv_blob* out)
     return spv_finish(s, 5, caps, 2, mainid, NULL, 0, out);
 }
 
-/* Combines the upscaler's colour with the alpha channel of its render-resolution input, sampled at the jittered
-   position of each output pixel. Bindings: 0 upscaled colour, 1 rgba16f output, 2 render-resolution input. */
 int rsx_spv_upscale_alpha(rsx_spv_blob* out)
 {
     spv* s = spv_begin();
@@ -3503,6 +3517,8 @@ int rsx_spv_upscale_alpha(rsx_spv_blob* out)
 
 static u32 nmin3(spv* s, u32 ty, u32 a, u32 b, u32 c) { return X(s, ty, GL_NMin, a, X(s, ty, GL_NMin, b, c)); }
 static u32 nmax3(spv* s, u32 ty, u32 a, u32 b, u32 c) { return X(s, ty, GL_NMax, a, X(s, ty, GL_NMax, b, c)); }
+static u32 fmin3(spv* s, u32 ty, u32 a, u32 b, u32 c) { return X(s, ty, GL_FMin, a, X(s, ty, GL_FMin, b, c)); }
+static u32 fmax3(spv* s, u32 ty, u32 a, u32 b, u32 c) { return X(s, ty, GL_FMax, a, X(s, ty, GL_FMax, b, c)); }
 
 static u32 rcas_rcp_medium(spv* s, u32 v)
 {
@@ -3580,6 +3596,228 @@ int rsx_spv_rcas_fs(rsx_spv_blob* out)
                     I(s, OpVectorTimesScalar, T4, f, lobe));
     u32 pix = I(s, OpVectorTimesScalar, T4, fadd(s, T4, ring, e), rcp_l);
     st(s, colv, I(s, OpCompositeConstruct, T4, exf(s, pix, 0), exf(s, pix, 1), exf(s, pix, 2), exf(s, e, 3)));
+    sb_ins(s, BODY(s), OpReturn, k_none, 0);
+    fn_end(s);
+    const u32 caps[1] = { 1 };
+    const u32 modes[1] = { 7 };
+    return spv_finish(s, 4, caps, 1, mainid, modes, 1, out);
+}
+
+static u32 ssaa_tap(spv* s, u32 smp, u32 uv)
+{
+    u32 t = I(s, OpImageSampleExplicitLod, tv4(s), smp, uv, IMG_Lod, cf(s, 0.f));
+    return I(s, OpVectorShuffle, tv3(s), t, t, 0, 1, 2);
+}
+
+static u32 ssaa_linear(spv* s, u32 c)
+{
+    u32 T3 = tv3(s);
+    u32 cut = I(s, OpFOrdLessThanEqual, tvec(s, tbool(s), 3), c, cv3s(s, 0.04045f));
+    u32 hi = X(s, T3, GL_Pow, fdiv(s, T3, fadd(s, T3, c, cv3s(s, 0.055f)), cv3s(s, 1.055f)), cv3s(s, 2.4f));
+    return sel(s, T3, cut, fdiv(s, T3, c, cv3s(s, 12.92f)), hi);
+}
+
+static u32 ssaa_srgb(spv* s, u32 c)
+{
+    u32 T3 = tv3(s);
+    c = X(s, T3, GL_FClamp, c, cv3s(s, 0.f), cv3s(s, 1.f));
+    u32 cut = I(s, OpFOrdLessThanEqual, tvec(s, tbool(s), 3), c, cv3s(s, 0.0031308f));
+    u32 hi = fsub(s, T3, I(s, OpVectorTimesScalar, T3, X(s, T3, GL_Pow, c, cv3s(s, 0.416666657f)), cf(s, 1.055f)), cv3s(s, 0.055f));
+    return sel(s, T3, cut, I(s, OpVectorTimesScalar, T3, c, cf(s, 12.92f)), hi);
+}
+
+static u32 ssaa_mitchell(spv* s, u32 x)
+{
+    u32 TF = tf(s);
+    u32 ax = X(s, TF, GL_FAbs, x);
+    u32 x2 = fmul(s, TF, ax, ax), x3 = fmul(s, TF, x2, ax), x12 = fmul(s, TF, cf(s, 12.f), x2);
+    u32 inner = fmul(s, TF, fadd(s, TF, fsub(s, TF, fmul(s, TF, cf(s, 7.f), x3), x12), cf(s, 16.f / 3.f)), cf(s, 1.f / 6.f));
+    u32 outer = fmul(s, TF, fadd(s, TF, fsub(s, TF, fadd(s, TF, fmul(s, TF, cf(s, -7.f / 3.f), x3), x12), fmul(s, TF, cf(s, 20.f), ax)), cf(s, 32.f / 3.f)),
+                     cf(s, 1.f / 6.f));
+    u32 w = sel(s, TF, I(s, OpFOrdLessThan, tbool(s), ax, cf(s, 1.f)), inner, outer);
+    return sel(s, TF, I(s, OpFOrdGreaterThanEqual, tbool(s), ax, cf(s, 2.f)), cf(s, 0.f), w);
+}
+
+static u32 ssaa_ign(spv* s, u32 p)
+{
+    u32 TF = tf(s);
+    u32 f = X(s, TF, GL_Fract, I(s, OpDot, TF, p, cv2(s, 0.0671105608f, 0.00583714992f)));
+    return X(s, TF, GL_Fract, fmul(s, TF, cf(s, 52.9829178f), f));
+}
+
+static u32 ssaa_half(spv* s, u32 smp, u32 uv, u32 inv)
+{
+    u32 TF = tf(s), T2 = tv2(s), T3 = tv3(s);
+    u32 hp = I(s, OpVectorTimesScalar, T2, inv, cf(s, 0.5f));
+    u32 hx = exf(s, hp, 0), hy = exf(s, hp, 1), nx = I(s, OpFNegate, TF, hx), ny = I(s, OpFNegate, TF, hy);
+    const u32 ox[4] = { nx, hx, nx, hx }, oy[4] = { ny, ny, hy, hy };
+    u32 acc = 0;
+    for (u32 k = 0; k < 4; k++) {
+        u32 lin = ssaa_linear(s, ssaa_tap(s, smp, fadd(s, T2, uv, I(s, OpCompositeConstruct, T2, ox[k], oy[k]))));
+        acc = k ? fadd(s, T3, acc, lin) : lin;
+    }
+    return ssaa_srgb(s, I(s, OpVectorTimesScalar, T3, acc, cf(s, 0.25f)));
+}
+
+static u32 ssaa_box(spv* s, u32 smp, u32 uv, u32 inv, u32 ratio)
+{
+    u32 TF = tf(s), T2 = tv2(s), T3 = tv3(s), TB = tbool(s);
+    u32 a = fmul(s, T2, X(s, T2, GL_Floor, fdiv(s, T2, fdiv(s, T2, uv, inv), ratio)), ratio);
+    u32 b = fadd(s, T2, a, ratio);
+    u32 first = X(s, T2, GL_Floor, a), end = X(s, T2, GL_Ceil, b);
+    u32 accv = lvar(s, T3), wsv = lvar(s, TF), yv = lvar(s, TF), xv = lvar(s, TF);
+    st(s, accv, cv3s(s, 0.f));
+    st(s, wsv, cf(s, 0.f));
+    st(s, yv, exf(s, first, 1));
+    u32 yh = newl(s), yc = newl(s), yb = newl(s), yn = newl(s), yd = newl(s);
+    V(s, OpBranch, yh);
+    label(s, yh);
+    V(s, OpLoopMerge, yd, yn, 0);
+    V(s, OpBranch, yc);
+    label(s, yc);
+    u32 y = ld(s, TF, yv);
+    V(s, OpBranchConditional, I(s, OpFOrdLessThan, TB, y, exf(s, end, 1)), yb, yd);
+    label(s, yb);
+    u32 y1 = fadd(s, TF, y, cf(s, 1.f));
+    u32 wy = fsub(s, TF, X(s, TF, GL_FMin, y1, exf(s, b, 1)), X(s, TF, GL_FMax, y, exf(s, a, 1)));
+    u32 v = fmul(s, TF, fadd(s, TF, y, cf(s, 0.5f)), exf(s, inv, 1));
+    st(s, xv, exf(s, first, 0));
+    u32 xh = newl(s), xc = newl(s), xb = newl(s), xn = newl(s), xd = newl(s);
+    V(s, OpBranch, xh);
+    label(s, xh);
+    V(s, OpLoopMerge, xd, xn, 0);
+    V(s, OpBranch, xc);
+    label(s, xc);
+    u32 x = ld(s, TF, xv);
+    V(s, OpBranchConditional, I(s, OpFOrdLessThan, TB, x, exf(s, end, 0)), xb, xd);
+    label(s, xb);
+    u32 x1 = fadd(s, TF, x, cf(s, 1.f));
+    u32 w = fmul(s, TF, wy, fsub(s, TF, X(s, TF, GL_FMin, x1, exf(s, b, 0)), X(s, TF, GL_FMax, x, exf(s, a, 0))));
+    u32 lin = ssaa_linear(s, ssaa_tap(s, smp, I(s, OpCompositeConstruct, T2, fmul(s, TF, fadd(s, TF, x, cf(s, 0.5f)), exf(s, inv, 0)), v)));
+    st(s, accv, fadd(s, T3, ld(s, T3, accv), I(s, OpVectorTimesScalar, T3, lin, w)));
+    st(s, wsv, fadd(s, TF, ld(s, TF, wsv), w));
+    V(s, OpBranch, xn);
+    label(s, xn);
+    st(s, xv, x1);
+    V(s, OpBranch, xh);
+    label(s, xd);
+    V(s, OpBranch, yn);
+    label(s, yn);
+    st(s, yv, y1);
+    V(s, OpBranch, yh);
+    label(s, yd);
+    u32 ws = ld(s, TF, wsv);
+    return ssaa_srgb(s, fdiv(s, T3, ld(s, T3, accv), I(s, OpCompositeConstruct, T3, ws, ws, ws)));
+}
+
+static u32 ssaa_mitchell_resolve(spv* s, u32 smp, u32 uv, u32 inv, u32 ratio, u32 span)
+{
+    u32 TF = tf(s), T2 = tv2(s), T3 = tv3(s), TB = tbool(s);
+    const float o = (float)(span / 2u - 1u);
+    u32 pos = fsub(s, T2, fmul(s, T2, uv, fdiv(s, T2, cv2(s, 1.f, 1.f), inv)), cv2(s, 0.5f, 0.5f));
+    u32 base = X(s, T2, GL_Floor, pos);
+    u32 inv_r = fdiv(s, T2, cv2(s, 1.f, 1.f), ratio);
+    u32 wx[8], ux[8], nx[8];
+    for (u32 k = 0; k < span; k++) {
+        u32 b = fadd(s, TF, exf(s, base, 0), cf(s, (float)k - o));
+        u32 fx = fmul(s, TF, fsub(s, TF, b, exf(s, pos, 0)), exf(s, inv_r, 0));
+        wx[k] = ssaa_mitchell(s, fx);
+        ux[k] = fmul(s, TF, fadd(s, TF, b, cf(s, 0.5f)), exf(s, inv, 0));
+        if (k > 0 && k + 1 < span) nx[k] = I(s, OpFOrdLessThanEqual, TB, X(s, TF, GL_FAbs, fx), cf(s, 1.f));
+    }
+    u32 accv = lvar(s, T3), lov = lvar(s, T3), hiv = lvar(s, T3), wsv = lvar(s, TF), jv = lvar(s, TF);
+    st(s, accv, cv3s(s, 0.f));
+    st(s, lov, cv3s(s, 1e9f));
+    st(s, hiv, cv3s(s, -1e9f));
+    st(s, wsv, cf(s, 0.f));
+    st(s, jv, cf(s, -o));
+    u32 head = newl(s), check = newl(s), body = newl(s), cont = newl(s), done = newl(s);
+    V(s, OpBranch, head);
+    label(s, head);
+    V(s, OpLoopMerge, done, cont, 0);
+    V(s, OpBranch, check);
+    label(s, check);
+    u32 j = ld(s, TF, jv);
+    V(s, OpBranchConditional, I(s, OpFOrdLessThan, TB, j, cf(s, (float)span - o)), body, done);
+    label(s, body);
+    u32 b = fadd(s, TF, exf(s, base, 1), j);
+    u32 fy = fmul(s, TF, fsub(s, TF, b, exf(s, pos, 1)), exf(s, inv_r, 1));
+    u32 wy = ssaa_mitchell(s, fy);
+    u32 v = fmul(s, TF, fadd(s, TF, b, cf(s, 0.5f)), exf(s, inv, 1));
+    u32 ny = I(s, OpFOrdLessThanEqual, TB, X(s, TF, GL_FAbs, fy), cf(s, 1.f));
+    u32 acc = ld(s, T3, accv), lo = ld(s, T3, lov), hi = ld(s, T3, hiv), wsum = ld(s, TF, wsv);
+    for (u32 k = 0; k < span; k++) {
+        u32 w = fmul(s, TF, wy, wx[k]);
+        u32 lin = ssaa_linear(s, ssaa_tap(s, smp, I(s, OpCompositeConstruct, T2, ux[k], v)));
+        if (k > 0 && k + 1 < span) {
+            u32 n = band(s, nx[k], ny);
+            u32 n3 = I(s, OpCompositeConstruct, tvec(s, TB, 3), n, n, n);
+            lo = sel(s, T3, n3, X(s, T3, GL_FMin, lo, lin), lo);
+            hi = sel(s, T3, n3, X(s, T3, GL_FMax, hi, lin), hi);
+        }
+        acc = fadd(s, T3, acc, I(s, OpVectorTimesScalar, T3, lin, w));
+        wsum = fadd(s, TF, wsum, w);
+    }
+    st(s, accv, acc);
+    st(s, lov, lo);
+    st(s, hiv, hi);
+    st(s, wsv, wsum);
+    V(s, OpBranch, cont);
+    label(s, cont);
+    st(s, jv, fadd(s, TF, j, cf(s, 1.f)));
+    V(s, OpBranch, head);
+    label(s, done);
+    u32 ws = X(s, TF, GL_FMax, ld(s, TF, wsv), cf(s, 1e-5f));
+    return ssaa_srgb(s, X(s, T3, GL_FClamp, fdiv(s, T3, ld(s, T3, accv), I(s, OpCompositeConstruct, T3, ws, ws, ws)), ld(s, T3, lov), ld(s, T3, hiv)));
+}
+
+int rsx_spv_ssaa_fs(int mode, int ten_bit, rsx_spv_blob* out)
+{
+    if (mode < RSX_SPV_SSAA_COPY || mode > RSX_SPV_SSAA_MITCHELL8) return -1;
+    spv* s = spv_begin();
+    if (!s) return -1;
+    u32 mainid = newl(s);
+    u32 push = 0;
+    if (mode != RSX_SPV_SSAA_COPY) {
+        u32 pst = intern(s, OpTypeStruct, 0, (const u32[]){ tv4(s) }, 1, 1);
+        mdeco(s, pst, 0, DEC_Offset, 0);
+        deco(s, pst, DEC_Block);
+        push = gvar(s, pst, SC_PushConstant, 0);
+    }
+    u32 tex = sampler_var(s, 1, 0, 0, 0);
+    u32 uvv = gvar(s, tv2(s), SC_Input, 0);
+    deco1(s, uvv, DEC_Location, 0);
+    u32 fcv = gvar(s, tv4(s), SC_Input, 0);
+    deco1(s, fcv, DEC_BuiltIn, BI_FragCoord);
+    u32 colv = gvar(s, tv4(s), SC_Output, 0);
+    deco1(s, colv, DEC_Location, 0);
+
+    fn_begin(s, mainid);
+    u32 TF = tf(s), T2 = tv2(s), T3 = tv3(s), T4 = tv4(s);
+    u32 uv = ld(s, T2, uvv);
+    u32 smp = ld(s, sampler_type(s, 1, 0), tex);
+    u32 c;
+    if (mode == RSX_SPV_SSAA_COPY) {
+        c = ssaa_tap(s, smp, uv);
+    } else {
+        u32 pc = ld(s, T4, I(s, OpAccessChain, tptr(s, SC_PushConstant, T4), push, ci(s, 0)));
+        u32 inv = I(s, OpVectorShuffle, T2, pc, pc, 0, 1);
+        u32 ratio = mode == RSX_SPV_SSAA_HALF ? 0 : X(s, T2, GL_FMax, I(s, OpVectorShuffle, T2, pc, pc, 2, 3), cv2(s, 1.f, 1.f));
+        c = mode == RSX_SPV_SSAA_HALF  ? ssaa_half(s, smp, uv, inv)
+            : mode == RSX_SPV_SSAA_BOX ? ssaa_box(s, smp, uv, inv, ratio)
+                                       : ssaa_mitchell_resolve(s, smp, uv, inv, ratio, mode == RSX_SPV_SSAA_MITCHELL6 ? 6u : 8u);
+    }
+    const float lsb = ten_bit ? 1.f / 1023.f : 1.f / 255.f;
+    u32 fc = ld(s, T4, fcv);
+    u32 u = ssaa_ign(s, I(s, OpVectorShuffle, T2, fc, fc, 0, 1));
+    u32 r = X(s, TF, GL_Sqrt, fmul(s, TF, cf(s, 2.f), X(s, TF, GL_FMin, u, fsub(s, TF, cf(s, 1.f), u))));
+    u32 t = sel(s, TF, I(s, OpFOrdLessThan, tbool(s), u, cf(s, 0.5f)), fsub(s, TF, r, cf(s, 1.f)), fsub(s, TF, cf(s, 1.f), r));
+    u32 lo = fmin3(s, TF, exf(s, c, 0), exf(s, c, 1), exf(s, c, 2));
+    u32 mask = fmul(s, TF, X(s, TF, GL_SmoothStep, cf(s, 0.f), cf(s, 1.5f * lsb), fmax3(s, TF, exf(s, c, 0), exf(s, c, 1), exf(s, c, 2))),
+                    X(s, TF, GL_SmoothStep, cf(s, 1.f), cf(s, 1.f - 1.5f * lsb), lo));
+    u32 n = fmul(s, TF, fmul(s, TF, t, cf(s, lsb)), mask);
+    c = X(s, T3, GL_FClamp, fadd(s, T3, c, I(s, OpCompositeConstruct, T3, n, n, n)), cv3s(s, 0.f), cv3s(s, 1.f));
+    st(s, colv, I(s, OpCompositeConstruct, T4, exf(s, c, 0), exf(s, c, 1), exf(s, c, 2), cf(s, 1.f)));
     sb_ins(s, BODY(s), OpReturn, k_none, 0);
     fn_end(s);
     const u32 caps[1] = { 1 };

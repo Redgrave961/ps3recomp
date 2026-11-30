@@ -10,17 +10,13 @@
 #  ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #    define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #  endif
-#elif defined(__linux__)
+#else
 #  include <errno.h>
 #  include <linux/futex.h>
 #  include <sched.h>
 #  include <sys/syscall.h>
 #  include <time.h>
 #  include <unistd.h>
-#else
-#  include "win32_compat.h"
-#  include <sched.h>
-#  include <time.h>
 #endif
 
 extern int32_t ppu_thread_priority(uint64_t tid);
@@ -70,7 +66,7 @@ int ps3_futex_wait(volatile uint32_t* addr, uint32_t expected, uint64_t deadline
         if (WaitOnAddress(addr, &expected, sizeof expected, ms)) return 1;
         if (*addr != expected) return 1;
     }
-#elif defined(__linux__)
+#else
     if (!deadline_ns) {
         syscall(SYS_futex, addr, FUTEX_WAIT_PRIVATE, expected, NULL, NULL, 0);
         return 1;
@@ -82,18 +78,6 @@ int ps3_futex_wait(volatile uint32_t* addr, uint32_t expected, uint64_t deadline
                 FUTEX_BITSET_MATCH_ANY) == -1 && errno == ETIMEDOUT)
         return 0;
     return 1;
-#else
-    for (;;) {
-        DWORD ms = INFINITE;
-        if (deadline_ns) {
-            const uint64_t now = ps3_sync_now_ns();
-            if (now >= deadline_ns) return 0;
-            const uint64_t left = (deadline_ns - now + 999999ull) / 1000000ull;
-            ms = left >= (uint64_t)INFINITE ? INFINITE - 1 : (DWORD)left;
-        }
-        if (WaitOnAddress(addr, &expected, sizeof expected, ms)) return 1;
-        if (*addr != expected) return 1;
-    }
 #endif
 }
 
@@ -101,10 +85,8 @@ void ps3_futex_wake_one(volatile uint32_t* addr)
 {
 #if defined(_WIN32)
     WakeByAddressSingle((PVOID)addr);
-#elif defined(__linux__)
-    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
 #else
-    WakeByAddressSingle((PVOID)addr);
+    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
 #endif
 }
 
@@ -112,10 +94,8 @@ void ps3_futex_wake_all(volatile uint32_t* addr)
 {
 #if defined(_WIN32)
     WakeByAddressAll((PVOID)addr);
-#elif defined(__linux__)
-    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 0x7FFFFFFF, NULL, NULL, 0);
 #else
-    WakeByAddressAll((PVOID)addr);
+    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 0x7FFFFFFF, NULL, NULL, 0);
 #endif
 }
 
@@ -223,15 +203,12 @@ void ps3_sleep_us(uint64_t us)
     HANDLE timer = armed_timer((need + 999) / 1000);
     if (timer) WaitForSingleObject(timer, INFINITE);
     else Sleep((DWORD)((need + 999999) / 1000000));
-#elif defined(__linux__)
+#else
     const uint64_t deadline = start + need;
     struct timespec ts;
     ts.tv_sec  = (time_t)(deadline / 1000000000ull);
     ts.tv_nsec = (long)(deadline % 1000000000ull);
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) != 0) {}
-#else
-    struct timespec ts = { (time_t)(need / 1000000000ull), (long)(need % 1000000000ull) };
-    while (nanosleep(&ts, &ts) != 0) {}
 #endif
     t_credit_at = ps3_sync_now_ns();
     const uint64_t slept = t_credit_at - start;

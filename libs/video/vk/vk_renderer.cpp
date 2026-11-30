@@ -693,44 +693,6 @@ bool renderer::scale_depth(VkCommandBuffer c, image& src, image& dst)
     return true;
 }
 
-static inline void bswap16_row(uint8_t* out, const uint8_t* in, u32 row)
-{
-    u32 x = 0;
-#ifdef __AVX2__
-    const __m256i shuf = _mm256_setr_epi8(
-        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14,
-        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
-    for (; x + 32u <= row; x += 32u)
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + x),
-                            _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(in + x)), shuf));
-#endif
-    for (; x + 2u <= row; x += 2u) {
-        uint16_t v;
-        std::memcpy(&v, in + x, 2);
-        v = __builtin_bswap16(v);
-        std::memcpy(out + x, &v, 2);
-    }
-}
-
-static inline void bswap32_row(uint8_t* out, const uint8_t* in, u32 row)
-{
-    u32 x = 0;
-#ifdef __AVX2__
-    const __m256i shuf = _mm256_setr_epi8(
-        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12,
-        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
-    for (; x + 32u <= row; x += 32u)
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + x),
-                            _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(in + x)), shuf));
-#endif
-    for (; x + 4u <= row; x += 4u) {
-        uint32_t v;
-        std::memcpy(&v, in + x, 4);
-        v = __builtin_bswap32(v);
-        std::memcpy(out + x, &v, 4);
-    }
-}
-
 bool renderer::load_surface(surface& s)
 {
     stats.surface_loads++;
@@ -1745,7 +1707,7 @@ bool renderer::upscale_failed(upscale_result r)
 
 void renderer::capture_velocity(bool keep_copy)
 {
-    if (m_upscaled_this_frame || !m_fb.color[0]) return;
+    if (upscale_mode == RSX_VK_UPSCALE_OFF || m_upscaled_this_frame || !m_fb.color[0]) return;
     m_scene_velocity = m_fb.color[0];
     m_velocity_copied = false;
     if (!keep_copy) return;

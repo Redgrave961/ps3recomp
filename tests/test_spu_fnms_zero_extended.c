@@ -1,5 +1,4 @@
 #include "spu_interp.h"
-#include "platform/win32_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,11 +6,6 @@ u128 spu_rdch(spu_context*c,uint32_t ch){fprintf(stderr,"UNEXPECTED_CHANNEL pc=%
 void spu_wrch(spu_context*c,uint32_t ch,u128 v){(void)v;fprintf(stderr,"UNEXPECTED_CHANNEL pc=%x ch=%u\n",c->pc,ch);abort();}
 uint32_t spu_rchcnt(spu_context*c,uint32_t ch){(void)c;(void)ch;abort();}
 spu_lifted_fn spu_lifted_lookup(const spu_context*c,uint32_t a){(void)c;(void)a;return NULL;}
-#ifndef _WIN32
-DWORD GetFileAttributesA(const char*p){(void)p;abort();}
-DWORD GetLastError(void){return 0;}
-void SetLastError(DWORD e){(void)e;}
-#endif
 
 #include "fnms_test_lifted.h"
 static spu_context ctx;

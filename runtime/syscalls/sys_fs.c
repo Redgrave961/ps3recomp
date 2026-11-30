@@ -116,13 +116,13 @@ int sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_s
 {
     const size_t cap = (size_t)host_path_size;
 
-    static const char* hdd0_root = NULL; static int hdd0_init = 0;
-    if (!hdd0_init) { hdd0_root = getenv("PS3_HDD0_ROOT"); hdd0_init = 1; }
+    static const char* hdd0_root = NULL;
+    if (!hdd0_root) hdd0_root = getenv("PS3_HDD0_ROOT");
     if (hdd0_root && strncmp(ps3_path, "/dev_hdd0/", 10) == 0)
         return fs_join_root(host_path, cap, hdd0_root, ps3_path + 10);
 
-    static const char* hdd1_root = NULL; static int hdd1_init = 0;
-    if (!hdd1_init) { hdd1_root = getenv("PS3_HDD1_ROOT"); hdd1_init = 1; }
+    static const char* hdd1_root = NULL;
+    if (!hdd1_root) hdd1_root = getenv("PS3_HDD1_ROOT");
     if (hdd1_root && *hdd1_root && strncmp(ps3_path, "/dev_hdd1/", 10) == 0)
         return fs_join_root(host_path, cap, hdd1_root, ps3_path + 10);
 
@@ -199,26 +199,7 @@ int64_t sys_fs_open(ppu_context* ctx)
     const char* mode;
     int access = flags & CELL_FS_O_ACCMODE;
 
-    if (flags & CELL_FS_O_CREAT) {
-        if (flags & CELL_FS_O_TRUNC) {
-            if (access == CELL_FS_O_RDWR)
-                mode = "w+b";
-            else
-                mode = "wb";
-        } else if (flags & CELL_FS_O_APPEND) {
-            if (access == CELL_FS_O_RDWR)
-                mode = "a+b";
-            else
-                mode = "ab";
-        } else {
-            if (access == CELL_FS_O_RDWR)
-                mode = "r+b";
-            else if (access == CELL_FS_O_WRONLY)
-                mode = "r+b";
-            else
-                mode = "rb";
-        }
-    } else if (flags & CELL_FS_O_TRUNC) {
+    if (flags & CELL_FS_O_TRUNC) {
         if (access == CELL_FS_O_RDWR)
             mode = "w+b";
         else
@@ -277,7 +258,6 @@ int64_t sys_fs_open(ppu_context* ctx)
     }
     sys_fs_fd_info* f = &g_sys_fs_fds[slot];
     f->fp     = fp;
-    f->flags  = flags;
     f->active = 1;
     fs_slot_unlock();
 
@@ -528,7 +508,6 @@ int64_t sys_fs_readdir(ppu_context* ctx)
     if (dirent_addr != 0 && name != NULL) {
         uint8_t* out = (uint8_t*)vm_to_host(dirent_addr);
         uint8_t namlen = (uint8_t)strlen(name);
-        if (namlen > 255) namlen = 255;
 
         out[0] = is_dir ? 1 : 2;
         out[1] = namlen;

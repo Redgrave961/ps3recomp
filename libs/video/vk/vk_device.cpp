@@ -18,7 +18,7 @@ struct ext_entry {
 };
 
 const ext_entry k_extensions[] = {
-    { VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VkStructureType(0), 0, &vk_caps::push_descriptor },
+    { VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VkStructureType(0), 0, nullptr },
     { VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT,
       sizeof(VkPhysicalDeviceExtendedDynamicState2FeaturesEXT), nullptr },
     { VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
@@ -48,6 +48,12 @@ const ext_entry k_extensions[] = {
       &vk_caps::present_id },
     { VK_KHR_PRESENT_WAIT_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, sizeof(VkPhysicalDevicePresentWaitFeaturesKHR),
       &vk_caps::present_wait },
+    { VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+      sizeof(VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR), &vk_caps::swapchain_maintenance1 },
+    { VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+      sizeof(VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR), &vk_caps::swapchain_maintenance1 },
+    { VK_EXT_DEVICE_FAULT_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, sizeof(VkPhysicalDeviceFaultFeaturesEXT),
+      &vk_caps::device_fault },
     { VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, VkStructureType(0), 0, &vk_caps::memory_budget },
     { VK_NVX_BINARY_IMPORT_EXTENSION_NAME, VkStructureType(0), 0, nullptr },
     { VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME, VkStructureType(0), 0, nullptr },
@@ -155,14 +161,19 @@ bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t co
         return false;
     }
     std::vector<const char*> ext(extensions, extensions + count);
-    if (!optional.empty()) {
-        uint32_t n = 0;
-        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
-        std::vector<VkExtensionProperties> available(n);
-        vkEnumerateInstanceExtensionProperties(nullptr, &n, available.data());
-        for (const std::string& e : optional)
-            if (has_extension(available, e.c_str()) && std::none_of(ext.begin(), ext.end(), [&](const char* x) { return e == x; }))
-                ext.push_back(e.c_str());
+    uint32_t n = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> available(n);
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, available.data());
+    const auto add = [&](const char* e) {
+        if (!has_extension(available, e)) return false;
+        if (std::none_of(ext.begin(), ext.end(), [&](const char* x) { return !std::strcmp(e, x); })) ext.push_back(e);
+        return true;
+    };
+    for (const std::string& e : optional) add(e.c_str());
+    if (add(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+        d.caps.surface_maintenance1_khr = add(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+        d.caps.surface_maintenance1_ext = add(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
     }
     std::vector<const char*> layers;
     const char* want = std::getenv("PS3_VK_VALIDATION");
@@ -204,7 +215,8 @@ bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t co
         mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                          VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
         mi.pfnUserCallback = vk_message;
-        VK_TRY(vkCreateDebugUtilsMessengerEXT(d.instance, &mi, nullptr, &d.messenger));
+        VkDebugUtilsMessengerEXT messenger;
+        VK_TRY(vkCreateDebugUtilsMessengerEXT(d.instance, &mi, nullptr, &messenger));
     }
     return true;
 }
@@ -240,6 +252,7 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     std::vector<const char*> enable{ VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     d.features = VkPhysicalDeviceFeatures2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     std::vector<std::pair<bool vk_caps::*, const void*>> gated;
+    const bool khr_maintenance = d.caps.surface_maintenance1_khr && has_extension(available, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
     for (const ext_entry& e : k_extensions) {
         if (!has_extension(available, e.name)) continue;
         if (!std::strcmp(e.name, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) &&
@@ -247,6 +260,8 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
             continue;
         if (!std::strcmp(e.name, VK_EXT_BORDER_COLOR_SWIZZLE_EXTENSION_NAME) && !has_extension(available, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME))
             continue;
+        if (!std::strcmp(e.name, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && !khr_maintenance) continue;
+        if (!std::strcmp(e.name, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) && (khr_maintenance || !d.caps.surface_maintenance1_ext)) continue;
         enable.push_back(e.name);
         if (e.size) {
             void* s = chain_add(d, e.stype, e.size);
@@ -310,13 +325,8 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     d.caps.r16_uint_storage = d.features.features.shaderStorageImageExtendedFormats &&
                               format_has(VK_FORMAT_R16_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     {
-        VkPhysicalDeviceIDProperties idp{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &d.driver };
-        VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &idp };
+        VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &d.driver };
         vkGetPhysicalDeviceProperties2(d.gpu, &p2);
-        if (idp.deviceLUIDValid) {
-            std::memcpy(d.luid, idp.deviceLUID, sizeof d.luid);
-            d.luid_valid = true;
-        }
     }
     d.caps.placeholder_color = d.driver.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     if (d.caps.custom_border_color) {
@@ -354,21 +364,55 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     if (d.caps.maintenance5) ai.flags |= VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
     VK_TRY(vmaCreateAllocator(&ai, &d.vma));
 
-    std::fprintf(stderr, "[vk] %s, driver %s %s, Vulkan %u.%u.%u: push descriptors %d, dynamic state 3 %d, pipeline library %d, custom border %d (%u), border swizzle %d, bgra8 snorm %d, fifo latest ready %d, present wait %d, rgba16_unorm %d, placeholder color %d\n",
+    std::fprintf(stderr, "[vk] %s, driver %s %s, Vulkan %u.%u.%u: dynamic state 3 %d, pipeline library %d, custom border %d (%u), border swizzle %d, bgra8 snorm %d, fifo latest ready %d, present wait %d, swapchain maintenance %d, device fault %d, rgba16_unorm %d, placeholder color %d\n",
                  d.props.deviceName, d.driver.driverName, d.driver.driverInfo, VK_API_VERSION_MAJOR(d.props.apiVersion),
-                 VK_API_VERSION_MINOR(d.props.apiVersion), VK_API_VERSION_PATCH(d.props.apiVersion), d.caps.push_descriptor,
+                 VK_API_VERSION_MINOR(d.props.apiVersion), VK_API_VERSION_PATCH(d.props.apiVersion),
                  d.caps.dynamic_state3, d.caps.pipeline_library, d.caps.custom_border_color, d.caps.max_custom_border_samplers,
-                 d.caps.border_color_swizzle, d.caps.bgra8_snorm, d.caps.fifo_latest_ready, d.caps.present_wait, d.caps.rgba16_unorm, d.caps.placeholder_color);
+                 d.caps.border_color_swizzle, d.caps.bgra8_snorm, d.caps.fifo_latest_ready, d.caps.present_wait, d.caps.swapchain_maintenance1,
+                 d.caps.device_fault, d.caps.rgba16_unorm, d.caps.placeholder_color);
     return true;
+}
+
+namespace {
+
+void report_fault(const vk_device& d)
+{
+    VkDeviceFaultCountsEXT counts{ VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT };
+    if (vkGetDeviceFaultInfoEXT(d.dev, &counts, nullptr) != VK_SUCCESS) return;
+    std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+    std::vector<VkDeviceFaultVendorInfoEXT> vendors(counts.vendorInfoCount);
+    counts.vendorBinarySize = 0;
+    VkDeviceFaultInfoEXT info{ VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT };
+    info.pAddressInfos = addresses.data();
+    info.pVendorInfos = vendors.data();
+    const VkResult r = vkGetDeviceFaultInfoEXT(d.dev, &counts, &info);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) return;
+    std::fprintf(stderr, "[vk] device fault: %s\n", info.description);
+    static const char* const kinds[] = { "none", "invalid read", "invalid write", "invalid execute", "instruction pointer unknown",
+                                         "instruction pointer invalid", "instruction pointer fault" };
+    for (uint32_t i = 0; i < counts.addressInfoCount; i++) {
+        const VkDeviceFaultAddressInfoEXT& a = addresses[i];
+        const VkDeviceAddress lo = a.reportedAddress & ~(a.addressPrecision ? a.addressPrecision - 1u : 0u);
+        std::fprintf(stderr, "[vk] fault address: %s at 0x%016llX (0x%016llX..0x%016llX)\n",
+                     (uint32_t)a.addressType < std::size(kinds) ? kinds[a.addressType] : "unknown", (unsigned long long)a.reportedAddress,
+                     (unsigned long long)lo, (unsigned long long)(lo + (a.addressPrecision ? a.addressPrecision - 1u : 0u)));
+    }
+    for (uint32_t i = 0; i < counts.vendorInfoCount; i++)
+        std::fprintf(stderr, "[vk] fault vendor info: %s (code 0x%016llX, data 0x%016llX)\n", vendors[i].description,
+                     (unsigned long long)vendors[i].vendorFaultCode, (unsigned long long)vendors[i].vendorFaultData);
+}
+
 }
 
 void vk_fatal(const vk_device& d, VkResult result, const char* call)
 {
     static std::atomic<bool> logged{ false };
-    if (!logged.exchange(true))
+    if (!logged.exchange(true)) {
         std::fprintf(stderr, "[vk] %s failed: %d on %s (vendor 0x%04X device 0x%04X), driver %s %s (id %d, version 0x%08X)\n", call,
                      (int)result, d.props.deviceName, d.props.vendorID, d.props.deviceID, d.driver.driverName, d.driver.driverInfo,
                      (int)d.driver.driverID, d.props.driverVersion);
+        if (result == VK_ERROR_DEVICE_LOST && d.caps.device_fault) report_fault(d);
+    }
     std::fflush(stderr);
     d.fatal(result, call);
     for (;;) std::this_thread::sleep_for(std::chrono::hours(1));

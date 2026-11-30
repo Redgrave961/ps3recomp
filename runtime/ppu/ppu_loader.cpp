@@ -15,6 +15,7 @@
 #include "ppu_recomp.h"
 #include "../spu/spu_coh_bitmap.h"
 #include "../memory/vm_page_map.h"
+#include "ps3emu/endian.h"
 #include "ps3emu/ps3_ftrace.h"
 #include "ps3emu/milestone.h"
 #include "../memory/vm.h"
@@ -474,8 +475,6 @@ static ppu_fn ppu_lookup(uint32_t a)
     return nullptr;
 }
 
-extern "C" uint32_t ppu_function_count(void) { return g_fn_count; }
-
 extern "C" void ppu_recomp_register(void)
 {
     for (uint64_t i = 0; i < function_table_count; i++)
@@ -670,7 +669,6 @@ extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target)
 
 extern "C" int lv2_try_syscall(ppu_context* ctx);
 extern "C" int64_t sys_mmapper_allocate_address(ppu_context* ctx);
-extern "C" int64_t sys_memory_get_user_memory_size(ppu_context* ctx);
 extern "C" int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t* out);
 
 extern "C" void lv2_syscall(ppu_context* ctx)
@@ -689,10 +687,6 @@ extern "C" void lv2_syscall(ppu_context* ctx)
                       } }
     } _sg{ ctx, num, PS3_FT_ON() ? ps3_ft_now() : 0, (uint32_t)ctx->lr };
     switch (num) {
-    case 352: {
-        ctx->gpr[3] = (uint64_t)sys_memory_get_user_memory_size(ctx);
-        return;
-    }
     case 330: {
         int64_t rc = sys_mmapper_allocate_address(ctx);
         ctx->gpr[3] = (uint64_t)rc;
@@ -774,10 +768,6 @@ extern "C" void lv2_syscall(ppu_context* ctx)
     }
 }
 
-static uint16_t be16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
-static uint32_t be32(const uint8_t* p) { return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]; }
-static uint64_t be64(const uint8_t* p) { return ((uint64_t)be32(p) << 32) | be32(p + 4); }
-
 struct ppu_image_range { uint64_t begin, end; };
 static std::vector<ppu_image_range> g_ppu_image_ranges;
 extern "C" void sys_memory_set_image_query(uint64_t (*query)(uint64_t, uint64_t));
@@ -797,10 +787,10 @@ extern "C" uint32_t ppu_load_elf_image(const uint8_t* file, uint64_t fsz)
     if (fsz < 64 || memcmp(file, "\x7F""ELF", 4) != 0 || file[4] != 2 || file[5] != 2) {
         fprintf(stderr, "[ppu] not a 64-bit big-endian ELF\n"); return 0;
     }
-    uint32_t entry = (uint32_t)be64(file + 24);
-    uint64_t phoff = be64(file + 32);
-    uint16_t phentsize = be16(file + 54);
-    uint16_t phnum = be16(file + 56);
+    uint32_t entry = (uint32_t)ps3_be64(file + 24);
+    uint64_t phoff = ps3_be64(file + 32);
+    uint16_t phentsize = ps3_be16(file + 54);
+    uint16_t phnum = ps3_be16(file + 56);
 
     g_ppu_image_ranges.clear();
     sys_memory_set_image_query(ppu_image_overlap_end);
@@ -809,15 +799,15 @@ extern "C" uint32_t ppu_load_elf_image(const uint8_t* file, uint64_t fsz)
         uint64_t ph_off = phoff + (uint64_t)i * phentsize;
         if (ph_off + 56 > fsz) break;
         const uint8_t* ph = file + ph_off;
-        uint32_t p_type = be32(ph + 0);
+        uint32_t p_type = ps3_be32(ph + 0);
         if (p_type == 0x60000001u) {
-            uint64_t offset = be64(ph + 8), size = be64(ph + 32);
+            uint64_t offset = ps3_be64(ph + 8), size = ps3_be64(ph + 32);
             if (offset <= fsz && size >= 0x20 && size <= fsz - offset) {
                 const uint8_t* param = file + offset;
-                uint32_t declared = be32(param);
-                int32_t priority = (int32_t)be32(param + 0x10);
+                uint32_t declared = ps3_be32(param);
+                int32_t priority = (int32_t)ps3_be32(param + 0x10);
                 if (declared >= 0x20 && declared <= size &&
-                    be32(param + 4) == 0x13BCC5F6u &&
+                    ps3_be32(param + 4) == 0x13BCC5F6u &&
                     priority >= 0 && priority <= 3071) {
                     g_ppu_primary_priority = priority;
                     fprintf(stderr, "[ppu] primary thread priority %d\n", priority);
@@ -826,18 +816,18 @@ extern "C" uint32_t ppu_load_elf_image(const uint8_t* file, uint64_t fsz)
             continue;
         }
         if (p_type == 7) {
-            g_tls_vaddr  = (uint32_t)be64(ph + 16);
-            g_tls_filesz = (uint32_t)be64(ph + 32);
-            g_tls_memsz  = (uint32_t)be64(ph + 40);
+            g_tls_vaddr  = (uint32_t)ps3_be64(ph + 16);
+            g_tls_filesz = (uint32_t)ps3_be64(ph + 32);
+            g_tls_memsz  = (uint32_t)ps3_be64(ph + 40);
             fprintf(stderr, "[ppu] PT_TLS template vaddr=0x%08X filesz=0x%X memsz=0x%X\n",
                     g_tls_vaddr, g_tls_filesz, g_tls_memsz);
             continue;
         }
         if (p_type != 1) continue;
-        uint64_t p_offset = be64(ph + 8);
-        uint64_t p_vaddr  = be64(ph + 16);
-        uint64_t p_filesz = be64(ph + 32);
-        uint64_t p_memsz  = be64(ph + 40);
+        uint64_t p_offset = ps3_be64(ph + 8);
+        uint64_t p_vaddr  = ps3_be64(ph + 16);
+        uint64_t p_filesz = ps3_be64(ph + 32);
+        uint64_t p_memsz  = ps3_be64(ph + 40);
         if (p_memsz == 0) continue;
         if (p_offset > fsz || p_filesz > fsz || p_offset + p_filesz > fsz) {
             fprintf(stderr, "[ppu] segment %u file range 0x%llX+0x%llX exceeds ELF (0x%llX), skipped\n",
@@ -1058,8 +1048,6 @@ extern "C" uint64_t ppu_guest_call_ct(uint32_t code, uint32_t toc,
     return result;
 }
 
-extern "C" ppu_context* volatile g_ppu_main_ctx = nullptr;
-
 extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
 {
     ps3_stdio_init();
@@ -1080,7 +1068,6 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
       ctx.thread_id = ppu_thread_register_main_priority(g_ppu_primary_priority); }
     { extern void ppu_thread_set_main_stack(uint32_t, uint32_t);
       ppu_thread_set_main_stack(stack_top - VM_PPU_STACK_SIZE, VM_PPU_STACK_SIZE); }
-    g_ppu_main_ctx = &ctx;
 
     ctx.gpr[7]  = 1;
     ctx.gpr[8]  = g_tls_vaddr;

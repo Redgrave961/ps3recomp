@@ -1,7 +1,6 @@
 #include "spu_lifted_thread.h"
 #include "spu_coherency.h"
 #include "spu_context.h"
-#include "ps3emu/ps3_tprof.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,7 +80,6 @@ void spu_lifted_thread_run(spu_context* ctx, spu_lifted_thread_result* out)
     fflush(stderr);
 
     ctx->status = SPU_STATUS_RUNNING;
-    ps3_tprof_thread('S', ctx->spu_id);
     spu_run_with_halt(spu_indirect_branch, ctx);
 
     if (ctx->status == SPU_STATUS_STOPPED_BY_STOP &&
@@ -105,7 +103,6 @@ void spu_lifted_thread_run(spu_context* ctx, spu_lifted_thread_result* out)
 
     spu_coh_unregister(ctx);
     spu_mfc_release(ctx);
-    ps3_tprof_thread_exit();
 
     if (out) *out = r;
 }

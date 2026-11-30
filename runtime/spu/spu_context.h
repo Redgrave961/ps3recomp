@@ -114,9 +114,6 @@ typedef struct spu_context {
 
     spu_channel ch_out_mbox;
     spu_channel ch_in_mbox;
-    uint32_t rcv_evt[4];
-    int      rcv_evt_n;
-    int      rcv_evt_i;
     spu_channel ch_out_intr_mbox;
     spu_channel ch_sig_notify[2];
 
@@ -156,8 +153,6 @@ typedef struct spu_context {
     uint32_t steps;
 
     uint64_t lockstep_quantum_ctr;
-    uint64_t lockstep_release_tb;
-    uint64_t dec_start_tb;
 
     volatile uint32_t ch_wake_seq;
 
@@ -197,38 +192,40 @@ static inline void spu_context_init(spu_context* ctx, uint32_t spu_id)
     ctx->status = SPU_STATUS_STOPPED;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
 #define SPU_BSWAP32(x) __builtin_bswap32(x)
-#define SPU_LS_FAST 1
+
+#ifdef __AVX2__
+#include <immintrin.h>
 #endif
+static inline int spu_line_differs_128(const uint8_t* a, const uint8_t* b)
+{
+#ifdef __AVX2__
+    const __m256i d0 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 0)), _mm256_loadu_si256((const __m256i*)(b + 0)));
+    const __m256i d1 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 32)), _mm256_loadu_si256((const __m256i*)(b + 32)));
+    const __m256i d2 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 64)), _mm256_loadu_si256((const __m256i*)(b + 64)));
+    const __m256i d3 = _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(a + 96)), _mm256_loadu_si256((const __m256i*)(b + 96)));
+    const __m256i any = _mm256_or_si256(_mm256_or_si256(d0, d1), _mm256_or_si256(d2, d3));
+    return !_mm256_testz_si256(any, any);
+#else
+    return memcmp(a, b, MFC_ATOMIC_LINE) != 0;
+#endif
+}
 
 static inline uint32_t spu_ls_read32(const spu_context* ctx, uint32_t lsa)
 {
     lsa &= SPU_LS_MASK;
     const uint8_t* p = &ctx->ls[lsa];
-#ifdef SPU_LS_FAST
     uint32_t w;
     memcpy(&w, p, 4);
     return SPU_BSWAP32(w);
-#else
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
-#endif
 }
 
 static inline void spu_ls_write32(spu_context* ctx, uint32_t lsa, uint32_t val)
 {
     lsa &= SPU_LS_MASK;
     uint8_t* p = &ctx->ls[lsa];
-#ifdef SPU_LS_FAST
     uint32_t w = SPU_BSWAP32(val);
     memcpy(p, &w, 4);
-#else
-    p[0] = (uint8_t)(val >> 24);
-    p[1] = (uint8_t)(val >> 16);
-    p[2] = (uint8_t)(val >> 8);
-    p[3] = (uint8_t)(val);
-#endif
 }
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -253,19 +250,12 @@ static inline __attribute__((always_inline)) u128 spu_ls_ld128(const uint8_t* __
     vst1q_u8(v._u8, vrev32q_u8(vld1q_u8(p)));
 #elif SPU_LS_VEC
     _mm_store_si128((__m128i*)v._u8, spu_ls_bswap_words(_mm_load_si128((const __m128i*)p)));
-#elif SPU_LS_FAST
+#else
     uint32_t w0, w1, w2, w3;
     memcpy(&w0, p,      4); memcpy(&w1, p + 4,  4);
     memcpy(&w2, p + 8,  4); memcpy(&w3, p + 12, 4);
     v._u32[0] = SPU_BSWAP32(w0); v._u32[1] = SPU_BSWAP32(w1);
     v._u32[2] = SPU_BSWAP32(w2); v._u32[3] = SPU_BSWAP32(w3);
-#else
-    for (int i = 0; i < 4; i++) {
-        v._u32[i] = ((uint32_t)p[i*4]     << 24) |
-                    ((uint32_t)p[i*4 + 1] << 16) |
-                    ((uint32_t)p[i*4 + 2] <<  8) |
-                    (uint32_t)p[i*4 + 3];
-    }
 #endif
     return v;
 }
@@ -278,19 +268,11 @@ static inline __attribute__((always_inline)) void spu_ls_st128(uint8_t* __restri
     vst1q_u8(p, vrev32q_u8(vld1q_u8(val._u8)));
 #elif SPU_LS_VEC
     _mm_store_si128((__m128i*)p, spu_ls_bswap_words(_mm_load_si128((const __m128i*)val._u8)));
-#elif SPU_LS_FAST
+#else
     uint32_t w0 = SPU_BSWAP32(val._u32[0]), w1 = SPU_BSWAP32(val._u32[1]);
     uint32_t w2 = SPU_BSWAP32(val._u32[2]), w3 = SPU_BSWAP32(val._u32[3]);
     memcpy(p,      &w0, 4); memcpy(p + 4,  &w1, 4);
     memcpy(p + 8,  &w2, 4); memcpy(p + 12, &w3, 4);
-#else
-    for (int i = 0; i < 4; i++) {
-        uint32_t w = val._u32[i];
-        p[i*4]     = (uint8_t)(w >> 24);
-        p[i*4 + 1] = (uint8_t)(w >> 16);
-        p[i*4 + 2] = (uint8_t)(w >>  8);
-        p[i*4 + 3] = (uint8_t)w;
-    }
 #endif
 }
 static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa) { return spu_ls_ld128(ctx->ls, lsa); }

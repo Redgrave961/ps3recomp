@@ -126,7 +126,7 @@ static int fs_open_npd(ps3_vfile* f, npdrm_file** drm)
 {
     *drm = nullptr;
     if (!npdrm_is_npd(f)) return 0;
-    *drm = npdrm_open(f);
+    *drm = npdrm_open(f, nullptr);
     return *drm ? 0 : -1;
 }
 
@@ -259,17 +259,14 @@ static void cellFsRead(ppu_context* ctx)
     fs_set_dir(fd, f, 1);
     size_t n = ps3_vfile_read(vm_base + buf, (size_t)nbytes, f);
     { static uint64_t tot=0; static int _n=0;
-      static uint64_t per_fd[64]; static uint32_t cnt_fd[64];
+      static uint32_t cnt_fd[64];
       tot+=n;
-      if (fd>=0 && fd<64) { per_fd[fd]+=n; cnt_fd[fd]++; }
+      if (fd>=0 && fd<64) cnt_fd[fd]++;
       int first_for_fd = (fd>=0 && fd<64 && cnt_fd[fd]==1);
       if(PS3_LOG_FIRST(_n, 50) || first_for_fd)
         fprintf(stderr,"[fs] read fd=%d nbytes=%llu -> %zu (magic=%02X%02X%02X%02X, total=%llu)%s\n",
                 fd,(unsigned long long)nbytes,n,vm_base[buf],vm_base[buf+1],vm_base[buf+2],vm_base[buf+3],
-                (unsigned long long)tot, first_for_fd?"  <= FIRST READ ON THIS FD":"");
-      if ((_n % 2000)==0) { fprintf(stderr,"[fs] read summary after %d reads:",_n);
-          for (int i=0;i<64;i++) if (cnt_fd[i]) fprintf(stderr," fd%d=%ux/%lluB",i,cnt_fd[i],(unsigned long long)per_fd[i]);
-          fprintf(stderr,"\n"); } }
+                (unsigned long long)tot, first_for_fd?"  <= FIRST READ ON THIS FD":""); }
     if (nread_ptr) vm_write64(nread_ptr, n);
     ctx->gpr[3] = CELL_OK;
 }

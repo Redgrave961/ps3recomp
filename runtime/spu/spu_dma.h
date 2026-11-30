@@ -145,29 +145,11 @@ static inline void mfc_fault(const spu_context* spu, const char* what, uint32_t 
 
 #define MFC_MAX_DMA_SIZE    (16 * 1024)
 
-typedef struct mfc_cmd {
-    uint32_t lsa;
-    uint64_t ea;
-    uint32_t size;
-    uint32_t tag;
-    uint32_t cmd;
-
-    int      active;
-} mfc_cmd;
-
-typedef struct mfc_list_element {
-    uint32_t size_and_flags;
-    uint32_t eal;
-} mfc_list_element;
-
 typedef struct mfc_engine {
-    mfc_cmd     queue[MFC_QUEUE_DEPTH];
     uint32_t    queue_count;
 
     uint32_t    tag_completed;
 } mfc_engine;
-
-extern uint8_t* vm_base;
 
 static inline void mfc_engine_init(mfc_engine* mfc)
 {
@@ -490,59 +472,16 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
     return rc;
 }
 
-#define MFC_TAG_UPDATE_IMMEDIATE  0
-#define MFC_TAG_UPDATE_ANY        1
-#define MFC_TAG_UPDATE_ALL        2
-
-static inline uint32_t mfc_tag_wait(const mfc_engine* mfc, uint32_t tag_mask,
-                                     uint32_t update_type)
-{
-    (void)update_type;
-    return mfc->tag_completed & tag_mask;
-}
-
 static inline void mfc_channel_write(mfc_engine* mfc, spu_context* spu,
                                       uint32_t channel, uint32_t value)
 {
-    switch (channel) {
-    case MFC_LSA:
-        spu->mfc_lsa = value;
-        break;
-    case MFC_EAH:
-        spu->mfc_eah = value;
-        break;
-    case MFC_EAL:
-        spu->mfc_eal = value;
-        break;
-    case MFC_Size:
-        spu->mfc_size = value;
-        break;
-    case MFC_TagID:
-        spu->mfc_tag = value & 0x1F;
-        break;
-    case MFC_Cmd:
-        mfc_submit(mfc, spu, value);
-        break;
-    case MFC_WrTagMask:
-        spu->mfc_tag_mask = value;
-        break;
-    case MFC_WrTagUpdate:
-        spu->mfc_tag_status = mfc_tag_wait(mfc, spu->mfc_tag_mask, value);
-        break;
-    case MFC_WrListStallAck:
-        mfc_list_stall_ack(mfc, spu, value);
-        break;
-    default:
-        break;
-    }
+    if (channel == MFC_WrListStallAck) mfc_list_stall_ack(mfc, spu, value);
 }
 
 static inline uint32_t mfc_channel_read(spu_context* spu,
                                          uint32_t channel)
 {
     switch (channel) {
-    case MFC_RdTagStat:
-        return spu->mfc_tag_status;
     case MFC_RdTagMask:
         return spu->mfc_tag_mask;
     case MFC_RdListStallStat: {
@@ -550,8 +489,6 @@ static inline uint32_t mfc_channel_read(spu_context* spu,
         spu->list_stall_stat = 0;
         return m;
     }
-    case MFC_RdAtomicStat:
-        return spu->atomic_stat;
     default:
         return 0;
     }

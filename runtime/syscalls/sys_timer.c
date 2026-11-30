@@ -10,9 +10,6 @@
 #include <string.h>
 #include "ps3emu/log_first.h"
 #include <errno.h>
-#ifdef __APPLE__
-#include <mach/mach_time.h>
-#endif
 #include "ps3emu/thread_name.h"
 
 sys_timer_info g_sys_timers[SYS_TIMER_MAX];
@@ -71,20 +68,9 @@ unsigned long long ps3_ms_now(void)
 #ifndef _WIN32
 uint64_t host_monotonic_ns(void)
 {
-#ifdef __APPLE__
-    static uint32_t numer, denom;
-    if (!denom) {
-        mach_timebase_info_data_t tb;
-        mach_timebase_info(&tb);
-        numer = tb.numer; denom = tb.denom;
-    }
-    const uint64_t t = mach_absolute_time();
-    return (t / denom) * numer + (t % denom) * numer / denom;
-#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-#endif
 }
 #endif
 
@@ -305,14 +291,8 @@ int64_t sys_timer_create(ppu_context* ctx)
     sys_timer_info* t = &g_sys_timers[slot];
     memset(t, 0, sizeof(*t));
     t->active  = 1;
-    t->running = 0;
-    t->event_queue_id = 0;
 
-#ifdef _WIN32
-    t->stop_event    = NULL;
-    t->thread_handle = NULL;
-    t->timer_handle  = NULL;
-#else
+#ifndef _WIN32
     pthread_mutex_init(&t->mtx, NULL);
     {
         pthread_condattr_t ca;
@@ -321,7 +301,6 @@ int64_t sys_timer_create(ppu_context* ctx)
         pthread_cond_init(&t->cv, &ca);
         pthread_condattr_destroy(&ca);
     }
-    t->stop_flag = 0;
 #endif
 
     uint32_t timer_id = (uint32_t)(slot + 1);

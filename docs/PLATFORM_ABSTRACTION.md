@@ -1,6 +1,6 @@
 # Platform Abstraction Layer
 
-How ps3recomp handles cross-platform compatibility between Windows and POSIX (Linux/macOS) systems.
+How ps3recomp handles cross-platform compatibility between Windows and Linux.
 
 ---
 
@@ -120,15 +120,7 @@ pthread_setschedparam(thread, SCHED_OTHER, &param);
 
 ### Semaphores
 
-| Feature | Windows | POSIX |
-|---------|---------|-------|
-| **Type** | `HANDLE` (Win32 Semaphore) | `sem_t` |
-| **Create** | `CreateSemaphoreW(NULL, init, max, NULL)` | `sem_init(&sem, 0, init)` |
-| **Wait** | `WaitForSingleObject(h, INFINITE)` | `sem_wait(&sem)` |
-| **Try Wait** | `WaitForSingleObject(h, 0)` | `sem_trywait(&sem)` |
-| **Timed Wait** | `WaitForSingleObject(h, ms)` | `sem_timedwait(&sem, &ts)` |
-| **Post** | `ReleaseSemaphore(h, count, NULL)` | `sem_post(&sem)` × count |
-| **Destroy** | `CloseHandle(h)` | `sem_destroy(&sem)` |
+PS3 semaphores use no host semaphore: `sys_semaphore` keeps the count under a `ps3_lock` and parks waiters on a `ps3_waitq` (`runtime/platform/ps3_sync.h`), which sleep on `WaitOnAddress` (Windows) or a futex (Linux).
 
 ### Read-Write Locks
 
@@ -255,7 +247,6 @@ Note: Windows `Sleep()` has millisecond granularity. For sub-millisecond sleeps,
 |----------|----------------|----------|
 | Windows | WASAPI | SDL3 |
 | Linux | SDL3 | PulseAudio (potential future) |
-| macOS | SDL3 | CoreAudio (potential future) |
 
 ### WASAPI (Windows)
 
@@ -274,12 +265,12 @@ IMMDevice* device;
 ### SDL3 (Cross-platform)
 
 ```c
-SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
 const SDL_AudioSpec spec = { SDL_AUDIO_F32, 2, 48000 };
-SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-SDL_ResumeAudioStreamDevice(stream);  // Start playback
-SDL_PutAudioStreamData(stream, samples, bytes);
+SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, sdl_audio_callback, NULL);
+SDL_ResumeAudioStreamDevice(stream);
 ```
+
+The mixing thread renders 256-frame blocks into a single-producer, single-consumer FIFO (`libs/audio/audio_fifo.h`), paced to the device clock; the stream callback pulls the frames SDL asks for and hands them over with `SDL_PutAudioStreamData`.
 
 ---
 
@@ -290,7 +281,7 @@ SDL_PutAudioStreamData(stream, samples, bytes);
 | Platform | Primary Backend | Notes |
 |----------|----------------|-------|
 | Windows | XInput, or SDL3 with PS3RECOMP_PAD_SDL=ON | XInput: Xbox controllers; SDL3: DualSense/DualShock natively too |
-| Linux/macOS | SDL3 gamepad | Supports DualShock 3/4, Xbox, Switch Pro, etc. |
+| Linux | SDL3 gamepad | Supports DualShock 3/4, Xbox, Switch Pro, etc. |
 
 ### XInput (Windows)
 
@@ -323,7 +314,7 @@ if (gp) {
 | Platform | API | Notes |
 |----------|-----|-------|
 | Windows | `BCryptGenRandom(NULL, buf, len, BCRYPT_USE_SYSTEM_PREFERRED_RNG)` | Requires `bcrypt.lib` |
-| POSIX | `read(open("/dev/urandom", O_RDONLY), buf, len)` | Always available on Linux/macOS |
+| POSIX | `read(open("/dev/urandom", O_RDONLY), buf, len)` | Always available on Linux |
 
 Used by cellSsl for certificate-related operations and random number generation.
 

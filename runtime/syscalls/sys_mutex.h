@@ -24,17 +24,6 @@ extern "C" {
 
 #define SYS_MUTEX_WAITERS        0x80000000u
 
-typedef struct sys_mutex_attribute_t {
-    uint32_t protocol;
-    uint32_t recursive;
-    uint32_t pshared;
-    uint32_t adaptive;
-    uint64_t key;
-    int32_t  flags;
-    uint32_t pad;
-    char     name[8];
-} sys_mutex_attribute_t;
-
 typedef struct sys_mutex_info {
     ps3_lock          lock;
     volatile uint32_t owner;

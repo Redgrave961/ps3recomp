@@ -49,7 +49,6 @@ extern "C" {
 typedef struct sys_fs_fd_info {
     int    active;
     ps3_vfile* fp;
-    int    flags;
 } sys_fs_fd_info;
 
 typedef struct sys_fs_dir_info {

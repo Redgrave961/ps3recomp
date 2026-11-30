@@ -455,46 +455,14 @@ p += 1;                      // Advances by sizeof(u32) = 4 bytes in guest space
 
 **File:** `include/ps3emu/endian.h`
 
-### Platform Intrinsics
+### Helpers
 
-The byte-swap primitives use compiler builtins for maximum performance:
+| Helper | Operation |
+|--------|-----------|
+| `ps3_bswap16/32/64(v)` | Byte-swap a value (`__builtin_bswap16/32/64`) |
+| `ps3_be16/32/64(p)` | Read a big-endian value from a byte pointer |
 
-| Platform | 16-bit | 32-bit | 64-bit |
-|----------|--------|--------|--------|
-| **MSVC** | `_byteswap_ushort` | `_byteswap_ulong` | `_byteswap_uint64` |
-| **GCC/Clang** | `__builtin_bswap16` | `__builtin_bswap32` | `__builtin_bswap64` |
-| **Portable** | Shift/mask fallback | Shift/mask fallback | Shift/mask fallback |
-
-These compile to single instructions on x86 (`bswap`), ARM (`rev`), etc.
-
-### C++ Template API
-
-```cpp
-namespace ps3::endian {
-    template <typename T> T byte_swap(T v);     // Generic byte swap
-    template <typename T> T be_to_host(T v);    // Big-endian → host order
-    template <typename T> T host_to_be(T v);    // Host order → big-endian
-}
-```
-
-`be_to_host` and `host_to_be` are the same operation (swap is its own inverse) but the two names make intent clear:
-- Use `be_to_host` when **reading** from PS3 memory
-- Use `host_to_be` when **writing** to PS3 memory
-
-Specializations exist for: `uint8_t`/`int8_t` (no-op), `uint16_t`/`int16_t`, `uint32_t`/`int32_t`, `uint64_t`/`int64_t`, `float`, `double`.
-
-Float/double swap uses `memcpy` to avoid strict-aliasing violations:
-
-```cpp
-template <> float byte_swap<float>(float v) {
-    uint32_t tmp;
-    memcpy(&tmp, &v, sizeof(tmp));
-    tmp = ps3_bswap32(tmp);
-    float result;
-    memcpy(&result, &tmp, sizeof(result));
-    return result;
-}
-```
+Guest memory is read and written through `vm_read16/32/64` and `vm_write16/32/64` in `runtime/ppu/ppu_memory.h`, which wrap these swaps; the writers also handle SPU reservation coherency and write tracking.
 
 ---
 

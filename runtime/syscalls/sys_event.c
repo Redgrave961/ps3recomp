@@ -1,6 +1,7 @@
 #include "sys_event.h"
 #include "sys_ppu_thread.h"
 #include "../memory/vm.h"
+#include "../../include/ps3emu/endian.h"
 #include <string.h>
 
 sys_event_queue_info g_sys_event_queues[SYS_EVENT_QUEUE_MAX];
@@ -8,13 +9,6 @@ sys_event_port_info  g_sys_event_ports[SYS_EVENT_PORT_MAX];
 sys_event_flag_info  g_sys_event_flags[SYS_EVENT_FLAG_MAX];
 
 static ps3_lock s_evt_table_lock;
-
-static inline uint32_t read_be32(const uint8_t* p)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return __builtin_bswap32(v);
-}
 
 static inline void write_be32(uint32_t addr, uint32_t val)
 {
@@ -53,7 +47,6 @@ int64_t sys_event_queue_create(ppu_context* ctx)
 {
     uint32_t id_out_addr = LV2_ARG_PTR(ctx, 0);
     uint32_t attr_addr   = LV2_ARG_PTR(ctx, 1);
-    uint64_t key         = LV2_ARG_U64(ctx, 2);
     int32_t  size        = LV2_ARG_S32(ctx, 3);
 
     if (size <= 0 || size > SYS_EVENT_QUEUE_BUF_MAX)
@@ -71,14 +64,12 @@ int64_t sys_event_queue_create(ppu_context* ctx)
 
     sys_event_queue_info* q = &g_sys_event_queues[slot];
     memset((char*)q + sizeof q->lock, 0, sizeof *q - sizeof q->lock);
-    q->key      = key;
     q->capacity = size;
     q->type     = SYS_PPU_QUEUE;
     if (attr_addr != 0) {
         const uint8_t* a = (const uint8_t*)vm_to_host(attr_addr);
-        q->protocol = read_be32(a);
-        q->type     = (int32_t)read_be32(a + 4);
-        memcpy(q->name, a + 8, 8);
+        q->protocol = ps3_be32(a);
+        q->type     = (int32_t)ps3_be32(a + 4);
     }
     __atomic_store_n(&q->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_evt_table_lock);
@@ -387,7 +378,7 @@ int64_t sys_event_flag_create(ppu_context* ctx)
 
     if (!id_out_addr || !attr_addr) return (int64_t)(int32_t)CELL_EFAULT;
     const uint8_t* a = (const uint8_t*)vm_to_host(attr_addr);
-    const uint32_t protocol = read_be32(a), type = read_be32(a + 0x14);
+    const uint32_t protocol = ps3_be32(a), type = ps3_be32(a + 0x14);
     if (protocol != 1 && protocol != 2) return (int64_t)(int32_t)CELL_EINVAL;
     if (type != SYS_SYNC_WAITER_SINGLE && type != SYS_SYNC_WAITER_MULTIPLE)
         return (int64_t)(int32_t)CELL_EINVAL;
@@ -406,7 +397,6 @@ int64_t sys_event_flag_create(ppu_context* ctx)
     f->protocol = protocol;
     f->type     = type;
     f->pattern  = init_pattern;
-    memcpy(f->name, a + 0x18, 8);
     __atomic_store_n(&f->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_evt_table_lock);
 

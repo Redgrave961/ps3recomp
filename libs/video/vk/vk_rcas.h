@@ -11,10 +11,18 @@ class rcas {
 public:
     bool create(vk_device& d, VkPipelineCache cache);
     void release_target();
+    void collect(uint64_t reached);
     smaa::output record(VkCommandBuffer cmd, VkImageView src_view, VkFormat format, uint32_t width, uint32_t height, float sharpness,
-                        bool for_sample, VkImage direct_img = VK_NULL_HANDLE, VkImageView direct_view = VK_NULL_HANDLE);
+                        bool for_sample, uint64_t submit_ticket, VkImage direct_img = VK_NULL_HANDLE, VkImageView direct_view = VK_NULL_HANDLE);
 
 private:
+    struct retired_target {
+        uint64_t at;
+        VkImage image;
+        VmaAllocation mem;
+        VkImageView view;
+    };
+
     VkPipeline pipeline_for(VkFormat format);
     bool ensure_target(VkFormat format, uint32_t width, uint32_t height);
 
@@ -32,6 +40,8 @@ private:
     VkFormat m_format = VK_FORMAT_UNDEFINED;
     uint32_t m_width = 0;
     uint32_t m_height = 0;
+    uint64_t m_used = 0;
+    std::vector<retired_target> m_retired;
 };
 
 }

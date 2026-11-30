@@ -202,6 +202,17 @@ int  rsx_spv_overlay_fs(rsx_spv_blob* out);
 int  rsx_spv_motion_vectors(rsx_spv_blob* out);
 int  rsx_spv_upscale_alpha(rsx_spv_blob* out);
 int  rsx_spv_rcas_fs(rsx_spv_blob* out);
+
+enum rsx_spv_ssaa_mode {
+    RSX_SPV_SSAA_COPY,
+    RSX_SPV_SSAA_HALF,
+    RSX_SPV_SSAA_BOX,
+    RSX_SPV_SSAA_MITCHELL6,
+    RSX_SPV_SSAA_MITCHELL8
+};
+
+int  rsx_spv_ssaa_vs(rsx_spv_blob* out);
+int  rsx_spv_ssaa_fs(int mode, int ten_bit, rsx_spv_blob* out);
 void rsx_spv_blob_free(rsx_spv_blob* blob);
 
 #ifdef __cplusplus

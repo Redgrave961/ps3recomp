@@ -1,8 +1,6 @@
 #include "prx_loader.h"
-#include "../platform/ps3_utf8_fs.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 extern uint8_t* vm_base;
@@ -65,9 +63,6 @@ prx_load_result prx_load_module(const prx_module* m, prx_register_fn reg)
         return r;
     }
 
-    r.base       = m->base;
-    r.image_size = m->image_size;
-
     memcpy(vm_base + m->base, m->image, m->image_size);
 
     if (reg) {
@@ -98,30 +93,4 @@ prx_load_result prx_load_module(const prx_module* m, prx_register_fn reg)
             r.funcs_registered, (unsigned long long)m->func_count,
             exports_published);
     return r;
-}
-
-uint8_t* prx_image_load_file(const char* path, uint32_t* out_size)
-{
-    FILE* f = ps3_utf8_fopen(path, "rb");
-    if (!f) {
-        fprintf(stderr, "[prx] cannot open image '%s'\n", path);
-        return NULL;
-    }
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
-    long n = ftell(f);
-    if (n <= 0) { fclose(f); return NULL; }
-    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
-
-    uint8_t* buf = (uint8_t*)malloc((size_t)n);
-    if (!buf) { fclose(f); return NULL; }
-    if (fread(buf, 1, (size_t)n, f) != (size_t)n) {
-        fprintf(stderr, "[prx] short read on '%s'\n", path);
-        free(buf);
-        fclose(f);
-        return NULL;
-    }
-    fclose(f);
-    if (out_size)
-        *out_size = (uint32_t)n;
-    return buf;
 }

@@ -178,17 +178,10 @@ After the fix, on the Uncharted SPU image:
 
 ### 3. Correctness items — partially **done**
 
-Refactor + unit tests (`runtime/spu/spu_helpers.h`,
-`runtime/spu/tests/test_spu_helpers.c`):
+Refactor (`runtime/spu/spu_helpers.h`):
 
 - All semantics helpers extracted from `spu_lifter.py` into the shared
   header — single source of truth for the lifter, the runtime, and tests.
-- 63-case unit suite covering: immediate loaders, SIMD arithmetic, multiply
-  family, compares, shift/rotate boundaries (sh=0 and sh≥width), shufb
-  (incl. the 0x80/0xC0/0xE0 special selectors), selb, constant generators
-  (cwd/cbd/chd/cdd/_pos), fsmbi, sign-extension, fused FP multiply.
-- Build + run: `gcc -std=c11 -O2 -Wall -Wextra test_spu_helpers.c`; exit
-  code = 0 if all pass. Currently **63 passed / 0 failed**.
 
 **Endianness bug found and fixed**: `mpy`/`mpyh`/`mpyhh`/`mpyu`/`mpys`/`mpyi`/
 `mpyui` and `xsbh`/`xshw`/`xswd` were accessing sub-lanes via `_s16[2i+1]` /

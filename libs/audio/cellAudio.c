@@ -50,6 +50,7 @@
 
 #if AUDIO_BACKEND_SDL
   #include <SDL3/SDL.h>
+  #include "audio_fifo.h"
 #endif
 
 #ifdef _WIN32
@@ -130,22 +131,6 @@ static void audio_mix_one_block(float* out, u32 out_ch)
 
     for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
         AudioPortSlot* port = &s_ports[p];
-        if (port->in_use && !port->running && port->buffer) {
-            static u8 warned[CELL_AUDIO_PORT_MAX];
-            if (!warned[p]) {
-                const u32 probe = (u32)(port->param.nBlock * CELL_AUDIO_BLOCK_SAMPLES *
-                                        port->param.nChannel);
-                int nz = 0;
-                for (u32 s = 0; s < probe; s += 64) {
-                    if (port->buffer[s] != 0.0f) { nz = 1; break; }
-                }
-                if (nz) {
-                    warned[p] = 1;
-                    fprintf(stderr, "[cellAudio] port %d HAS DATA but never started"
-                            " -- game withheld PortStart\n", p);
-                }
-            }
-        }
         if (!port->in_use || !port->running || !port->buffer)
             continue;
 
@@ -287,14 +272,15 @@ static void audio_mix_one_block(float* out, u32 out_ch)
         if (now - t0 >= 5000) {
             const unsigned dev_frames = audio_backend_device_frames();
             const u32 dev_rate = audio_backend_sample_rate();
+            const unsigned long long underruns = __atomic_load_n(&g_audio_underruns, __ATOMIC_RELAXED);
             fprintf(stderr, "[audio-rate] %.1f blocks/s (real time 187.5), silent %.1f%%, underruns %llu, device buf %u @ %u Hz (%.1f ms), holes %u+%u\n",
                     n * 1000.0 / (now - t0), n ? 100.0 * z / n : 0.0,
-                    g_audio_underruns - u0, dev_frames, dev_rate,
+                    underruns - u0, dev_frames, dev_rate,
                     dev_rate ? dev_frames * 1000.0 / dev_rate : 0.0,
                     g_audio_holes[0], g_audio_holes[1]);
             g_audio_holes[0] = g_audio_holes[1] = 0;
             n = z = 0;
-            u0 = g_audio_underruns;
+            u0 = underruns;
             t0 = now;
         }
     }
@@ -305,14 +291,19 @@ static void audio_mix_one_block(float* out, u32 out_ch)
 
 #if AUDIO_BACKEND_SDL
 
+#define SDL_REOPEN_FORMAT  1
+#define SDL_REOPEN_REMOVED 2
+
 static SDL_AudioStream*   s_sdl_audio_stream = NULL;
+static SDL_AudioDeviceID  s_sdl_devid = 0;
 static u32                s_sdl_host_channels_cache = 0;
 static u32                s_sdl_dev_rate = CELL_AUDIO_SAMPLE_RATE;
-static int                s_sdl_extra_bytes = 0;
-static volatile int       s_sdl_reopen = 0;
+static int                s_sdl_reopen = 0;
 static unsigned long long s_sdl_reopen_last_ns = 0;
+static audio_fifo         s_sdl_fifo;
+static float              s_sdl_fifo_buf[AUDIO_FIFO_FRAMES * 8];
 
-static void sdl_query_host_format(u32* out_ch, u32* out_rate)
+static void sdl_query_host_format(SDL_AudioDeviceID dev, u32* out_ch, u32* out_rate)
 {
     u32 ch = 2;
     u32 rate = CELL_AUDIO_SAMPLE_RATE;
@@ -325,7 +316,7 @@ static void sdl_query_host_format(u32* out_ch, u32* out_rate)
     }
     SDL_AudioSpec dev_spec;
     int frames = 0;
-    if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &dev_spec, &frames)) {
+    if (SDL_GetAudioDeviceFormat(dev, &dev_spec, &frames)) {
         if (dev_spec.channels >= 8) ch = 8;
         else if (dev_spec.channels >= 6) ch = 6;
         if (dev_spec.freq >= 22050 && dev_spec.freq <= 384000) rate = (u32)dev_spec.freq;
@@ -338,7 +329,7 @@ u32 ps3_audio_host_channels(void)
 {
     u32 c = __atomic_load_n(&s_sdl_host_channels_cache, __ATOMIC_RELAXED);
     if (!c) {
-        sdl_query_host_format(&c, NULL);
+        sdl_query_host_format(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &c, NULL);
         __atomic_store_n(&s_sdl_host_channels_cache, c, __ATOMIC_RELAXED);
     }
     return c;
@@ -347,35 +338,30 @@ u32 ps3_audio_host_channels(void)
 static bool SDLCALL sdl_audio_event_watch(void* userdata, SDL_Event* event)
 {
     (void)userdata;
-    if (event->type == SDL_EVENT_AUDIO_DEVICE_REMOVED ||
-        event->type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED ||
-        event->type == SDL_EVENT_AUDIO_DEVICE_ADDED) {
-        __atomic_store_n(&s_sdl_reopen, 1, __ATOMIC_RELEASE);
+    if ((event->type == SDL_EVENT_AUDIO_DEVICE_REMOVED ||
+         event->type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED) &&
+        event->adevice.which == __atomic_load_n(&s_sdl_devid, __ATOMIC_ACQUIRE)) {
+        __atomic_or_fetch(&s_sdl_reopen, event->type == SDL_EVENT_AUDIO_DEVICE_REMOVED
+                                         ? SDL_REOPEN_REMOVED : SDL_REOPEN_FORMAT, __ATOMIC_RELEASE);
     }
     return true;
+}
+
+static void sdl_put_frames(void* ctx, const float* frames, uint32_t count)
+{
+    SDL_PutAudioStreamData((SDL_AudioStream*)ctx, frames, (int)(count * s_sdl_fifo.channels * sizeof(float)));
 }
 
 static void SDLCALL sdl_audio_callback(void* userdata, SDL_AudioStream* stream,
                                        int additional_amount, int total_amount)
 {
     (void)userdata;
-    int need = additional_amount;
-    if (s_sdl_extra_bytes > 0) {
-        const int queued = SDL_GetAudioStreamQueued(stream);
-        const int want = total_amount + s_sdl_extra_bytes - (queued > 0 ? queued : 0);
-        if (want > need) need = want;
-    }
-    if (need <= 0) return;
-
-    const u32 out_ch = s_out_channels;
-    const int block_bytes = (int)(CELL_AUDIO_BLOCK_SAMPLES * out_ch * sizeof(float));
-    float block[CELL_AUDIO_BLOCK_SAMPLES * 8];
-
-    while (need > 0) {
-        audio_mix_one_block(block, out_ch);
-        SDL_PutAudioStreamData(stream, block, block_bytes);
-        need -= block_bytes;
-    }
+    (void)total_amount;
+    if (additional_amount <= 0) return;
+    const int frame_bytes = (int)(s_sdl_fifo.channels * sizeof(float));
+    const uint32_t frames = (uint32_t)((additional_amount + frame_bytes - 1) / frame_bytes);
+    if (audio_fifo_pull(&s_sdl_fifo, frames, sdl_put_frames, stream))
+        __atomic_fetch_add(&g_audio_underruns, 1, __ATOMIC_RELAXED);
 }
 
 static unsigned audio_backend_device_frames(void)
@@ -395,15 +381,9 @@ static u32 audio_backend_sample_rate(void)
 static int sdl_open_stream(void)
 {
     u32 ch = 2, dev_rate = CELL_AUDIO_SAMPLE_RATE;
-    sdl_query_host_format(&ch, &dev_rate);
+    sdl_query_host_format(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &ch, &dev_rate);
     __atomic_store_n(&s_sdl_host_channels_cache, ch, __ATOMIC_RELAXED);
     s_out_channels = ch;
-
-    u32 want_frames = (u32)(((u64)dev_rate * CELL_AUDIO_BLOCK_SAMPLES + CELL_AUDIO_SAMPLE_RATE / 2u) / CELL_AUDIO_SAMPLE_RATE);
-    if (want_frames < 128u) want_frames = 128u;
-    char frames_hint[16];
-    snprintf(frames_hint, sizeof frames_hint, "%u", want_frames);
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, frames_hint);
 
     const SDL_AudioSpec spec = { SDL_AUDIO_F32, (int)s_out_channels, CELL_AUDIO_SAMPLE_RATE };
     s_sdl_audio_stream = SDL_OpenAudioDeviceStream(
@@ -420,29 +400,29 @@ static int sdl_open_stream(void)
         return -1;
     }
 
+    const SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(s_sdl_audio_stream);
     SDL_AudioSpec actual_spec;
     int dev_frames = 0;
-    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(s_sdl_audio_stream), &actual_spec, &dev_frames) &&
-        actual_spec.freq > 0) {
+    if (SDL_GetAudioDeviceFormat(dev, &actual_spec, &dev_frames) && actual_spec.freq > 0) {
         s_sdl_dev_rate = (u32)actual_spec.freq;
     } else {
         s_sdl_dev_rate = dev_rate;
     }
 
-    const int extra_ms = audio_env_buf_ms();
-    s_sdl_extra_bytes = extra_ms > 0
-        ? (int)((u32)(extra_ms * CELL_AUDIO_SAMPLE_RATE / 1000) * s_out_channels * sizeof(float))
-        : 0;
+    audio_fifo_reset(&s_sdl_fifo, s_sdl_fifo_buf, s_out_channels,
+                     2u * CELL_AUDIO_BLOCK_SAMPLES + (u32)audio_env_buf_ms() * (CELL_AUDIO_SAMPLE_RATE / 1000u));
+    __atomic_store_n(&s_sdl_devid, dev, __ATOMIC_RELEASE);
 
-    printf("[cellAudio] SDL3 output: %u ch @ %u Hz (pull, device %d frames / %.1f ms)\n",
+    printf("[cellAudio] SDL3 output: %u ch @ %u Hz (device %d frames / %.1f ms, fifo margin %u frames)\n",
            s_out_channels, s_sdl_dev_rate, dev_frames,
-           s_sdl_dev_rate ? dev_frames * 1000.0 / s_sdl_dev_rate : 0.0);
+           s_sdl_dev_rate ? dev_frames * 1000.0 / s_sdl_dev_rate : 0.0, s_sdl_fifo.margin);
     SDL_ResumeAudioStreamDevice(s_sdl_audio_stream);
     return 0;
 }
 
 static void sdl_close_stream(void)
 {
+    __atomic_store_n(&s_sdl_devid, 0, __ATOMIC_RELEASE);
     if (s_sdl_audio_stream) {
         SDL_DestroyAudioStream(s_sdl_audio_stream);
         s_sdl_audio_stream = NULL;
@@ -471,16 +451,20 @@ static void audio_backend_shutdown(void)
 static void audio_backend_poll_reopen(void)
 {
     const int want = __atomic_exchange_n(&s_sdl_reopen, 0, __ATOMIC_ACQ_REL);
-    if (!want && s_sdl_audio_stream) return;
-
-    const unsigned long long now = ps3_sync_now_ns();
-    if (!want && now - s_sdl_reopen_last_ns < 500000000ull) return;
-    s_sdl_reopen_last_ns = now;
-
-    u32 new_ch = 2, new_rate = CELL_AUDIO_SAMPLE_RATE;
-    sdl_query_host_format(&new_ch, &new_rate);
-    const int unbound = !s_sdl_audio_stream || SDL_GetAudioStreamDevice(s_sdl_audio_stream) == 0;
-    if (!unbound && new_ch == s_out_channels && new_rate == s_sdl_dev_rate) return;
+    if (s_sdl_audio_stream) {
+        if (!want) return;
+        const SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(s_sdl_audio_stream);
+        if (dev && !(want & SDL_REOPEN_REMOVED)) {
+            u32 ch = 2, rate = CELL_AUDIO_SAMPLE_RATE;
+            sdl_query_host_format(dev, &ch, &rate);
+            s_sdl_dev_rate = rate;
+            if (ch == s_out_channels) return;
+        }
+    } else {
+        const unsigned long long now = ps3_sync_now_ns();
+        if (now - s_sdl_reopen_last_ns < 500000000ull) return;
+        s_sdl_reopen_last_ns = now;
+    }
 
     sdl_close_stream();
     sdl_open_stream();
@@ -489,35 +473,40 @@ static void audio_backend_poll_reopen(void)
 static void audio_mix_loop(void)
 {
     ps3_thread_name("audio mix");
-    printf("[cellAudio] Audio monitor thread started\n");
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    printf("[cellAudio] Mixing thread started\n");
 
     const unsigned long long block_ns = 1000000000ull * CELL_AUDIO_BLOCK_SAMPLES / CELL_AUDIO_SAMPLE_RATE;
-    unsigned long long t_start = 0;
-    unsigned long long blocks = 0;
+    unsigned long long due = ps3_sync_now_ns();
     float fallback_block[CELL_AUDIO_BLOCK_SAMPLES * 8];
 
     while (s_mix_thread_running) {
         audio_backend_poll_reopen();
-        if (s_sdl_audio_stream) {
-            t_start = 0;
-            blocks = 0;
-            SDL_Delay(50);
-            continue;
-        }
+        if (s_sdl_audio_stream) audio_fifo_prime(&s_sdl_fifo);
 
         const unsigned long long now = ps3_sync_now_ns();
-        if (!t_start) { t_start = now; blocks = 0; }
-        const unsigned long long due = t_start + blocks * block_ns;
         if (now < due) {
-            ps3_sleep_us(1000);
+            ps3_sleep_us((due - now + 999u) / 1000u);
             continue;
         }
-        if (now - due > 50000000ull) t_start = now - blocks * block_ns;
-        blocks++;
-        audio_mix_one_block(fallback_block, s_out_channels);
+
+        if (s_sdl_audio_stream) {
+            float* slot = audio_fifo_slot(&s_sdl_fifo);
+            if (!slot) {
+                ps3_sleep_us(1000);
+                continue;
+            }
+            audio_mix_one_block(slot, s_out_channels);
+            audio_fifo_commit(&s_sdl_fifo);
+            due = audio_fifo_next_due(&s_sdl_fifo, due, now, block_ns);
+        } else {
+            if (now - due > 50000000ull) due = now;
+            audio_mix_one_block(fallback_block, s_out_channels);
+            due += block_ns;
+        }
     }
 
-    printf("[cellAudio] Audio monitor thread stopped\n");
+    printf("[cellAudio] Mixing thread stopped\n");
 }
 
 #endif

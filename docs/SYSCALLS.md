@@ -39,7 +39,7 @@ The LV2 kernel provides system services to PS3 games through the `sc` (System Ca
 | PPU Threads | `CreateThread` | `pthread_create` |
 | Mutexes | `CRITICAL_SECTION` | `pthread_mutex` |
 | Condition Variables | `CONDITION_VARIABLE` | `pthread_cond` |
-| Semaphores | `CreateSemaphoreW` | POSIX `sem_t` |
+| Semaphores | `ps3_waitq` + `WaitOnAddress` | `ps3_waitq` + futex |
 | Read-Write Locks | `SRWLOCK` | `pthread_rwlock` |
 | Event Flags | Manual (bitmask + CV) | Manual (bitmask + CV) |
 | Timers | `QueryPerformanceCounter` | `clock_gettime` |
@@ -231,8 +231,8 @@ Backed by `CONDITION_VARIABLE` (Windows) or `pthread_cond_t` (POSIX). Each condv
 
 ### Implementation
 
-- Windows: `CreateSemaphoreW` / `WaitForSingleObject` / `ReleaseSemaphore`
-- POSIX: `sem_init` / `sem_wait` / `sem_post`
+- Count kept under a `ps3_lock`; waiters park on a `ps3_waitq` (`runtime/platform/ps3_sync.h`), sleeping on
+  `WaitOnAddress` (Windows) or a futex (Linux).
 
 ### Syscalls
 

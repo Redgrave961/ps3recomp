@@ -35,13 +35,9 @@ typedef void (*prx_register_fn)(uint32_t guest_addr, void (*host)(void*));
 typedef struct {
     int      ok;
     uint32_t funcs_registered;
-    uint32_t base;
-    uint32_t image_size;
 } prx_load_result;
 
 prx_load_result prx_load_module(const prx_module* m, prx_register_fn reg);
-
-uint8_t* prx_image_load_file(const char* path, uint32_t* out_size);
 
 uint32_t prx_resolve_export(uint32_t nid);
 

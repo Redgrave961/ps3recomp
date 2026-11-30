@@ -37,7 +37,6 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_subdirectory("{ROOT.as_posix()}" sdk EXCLUDE_FROM_ALL)
-# Match direct game sources plus independently compiled object-library consumers.
 add_executable(consumer_c consumer.c)
 target_link_libraries(consumer_c PRIVATE ps3recomp_runtime)
 add_library(consumer_cxx OBJECT consumer.cpp)

@@ -143,7 +143,6 @@ so the boot is a live to-do list. First boot stops at **`sys_initialize_tls`**
 | `runtime/ppu/ppu_loader.cpp` | runtime loader: image load, mem, registry, dispatch |
 | `runtime/ppu/ppu_hle.cpp` | NID→HLE dispatch + PPC ABI adapter |
 | `runtime/ppu/ppu_context.h` | `ppu_context` (also emitted into `ppu_recomp.h`) |
-| `runtime/ppu/tests/test_hle*.cpp` | HLE adapter + real-library integration tests |
 
 ## Status
 

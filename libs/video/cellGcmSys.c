@@ -124,7 +124,7 @@ s32 _cellGcmInitBody(u32 context, u32 cmdSize, u32 ioSize, u32 ioAddress)
     if (g.initialized) return (s32)CELL_GCM_ERROR_FAILURE;
     g.local_size = gcm_local_size(g_ps3_sdk_version);
     g.main_size = 0x10000000u;
-    rsx_core_init(g.local_size, g.main_size);
+    rsx_core_init(g.local_size);
     rsx_core_set_event_sink(gcm_event);
     memset(g.map_pages, 0, sizeof g.map_pages);
     if (!ioSize || rsx_io_map(ioAddress, 0, ioSize) != 0) return (s32)CELL_GCM_ERROR_FAILURE;

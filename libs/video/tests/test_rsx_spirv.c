@@ -1360,6 +1360,14 @@ static void utility_shaders(void)
     run_utility("util_overlay_fs", rsx_spv_overlay_fs(&b), &b);
     run_utility("util_motion_vectors", rsx_spv_motion_vectors(&b), &b);
     run_utility("util_upscale_alpha", rsx_spv_upscale_alpha(&b), &b);
+    run_utility("util_ssaa_vs", rsx_spv_ssaa_vs(&b), &b);
+    static const char* const ssaa_names[] = { "util_ssaa_copy", "util_ssaa_half", "util_ssaa_box", "util_ssaa_mitchell6", "util_ssaa_mitchell8" };
+    for (int mode = RSX_SPV_SSAA_COPY; mode <= RSX_SPV_SSAA_MITCHELL8; mode++)
+        for (int ten_bit = 0; ten_bit < 2; ten_bit++) {
+            char name[48];
+            snprintf(name, sizeof name, "%s_%s", ssaa_names[mode], ten_bit ? "10bit" : "8bit");
+            run_utility(name, rsx_spv_ssaa_fs(mode, ten_bit, &b), &b);
+        }
 }
 
 int main(int argc, char** argv)

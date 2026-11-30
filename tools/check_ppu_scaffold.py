@@ -60,7 +60,7 @@ def compiler_family(cxx: str) -> str:
 def pick_toolchain(explicit=None):
     cxx = explicit or os.environ.get("CXX") or "c++"
     family = compiler_family(cxx)
-    osname = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
+    osname = "windows" if sys.platform == "win32" else "linux"
     argv = [cxx, "-std=c++20", "-fsyntax-only", "-w"]
     if family == "clang":
         argv.append("-ferror-limit=0")

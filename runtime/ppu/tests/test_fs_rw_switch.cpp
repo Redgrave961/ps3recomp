@@ -24,7 +24,7 @@ void vm_io_end(const void*, size_t) {}
 #include "../../platform/ps3_dev_flash.c"
 #include "../../../libs/filesystem/npdrm.h"
 int npdrm_is_npd(ps3_vfile* f) { (void)f; return 0; }
-npdrm_file* npdrm_open(ps3_vfile* f) { (void)f; return 0; }
+npdrm_file* npdrm_open(ps3_vfile* f, const char* exdata) { (void)f; (void)exdata; return 0; }
 int64_t npdrm_read(npdrm_file* d, uint64_t o, void* p, uint64_t n) { (void)d; (void)o; (void)p; (void)n; return -1; }
 uint64_t npdrm_size(const npdrm_file* d) { (void)d; return 0; }
 void npdrm_close(npdrm_file* d) { (void)d; }

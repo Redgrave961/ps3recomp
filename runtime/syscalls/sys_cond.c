@@ -32,7 +32,6 @@ int64_t sys_cond_create(ppu_context* ctx)
         sys_cond_info* c = &g_sys_conds[i];
         if (c->active) continue;
         memset((char*)c + sizeof c->lock, 0, sizeof *c - sizeof c->lock);
-        c->mutex_id = mid;
         c->mutex = m;
         if (attr) memcpy(c->name, (uint8_t*)vm_to_host(attr) + 0x10, 8);
         ps3_lock_acquire(&m->lock);
