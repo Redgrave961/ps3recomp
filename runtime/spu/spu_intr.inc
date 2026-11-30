@@ -15,7 +15,7 @@ static void ps3_intr_signal(void)
     ps3_futex_wake_all(&s_intr_seq);
 }
 
-int ps3_intr_establish(uint32_t tag, uint64_t thread)
+static int ps3_intr_establish(uint32_t tag, uint64_t thread)
 {
     for (int i = 0; i < PS3_INTR_MAX; i++) {
         if (s_intr[i].used && s_intr[i].tag == tag) {

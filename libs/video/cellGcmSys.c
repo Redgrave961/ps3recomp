@@ -128,7 +128,7 @@ s32 _cellGcmInitBody(u32 context, u32 cmdSize, u32 ioSize, u32 ioAddress)
     rsx_core_set_event_sink(gcm_event);
     memset(g.map_pages, 0, sizeof g.map_pages);
     if (!ioSize || rsx_io_map(ioAddress, 0, ioSize) != 0) return (s32)CELL_GCM_ERROR_FAILURE;
-    g.map_pages[ioAddress >> 20] = (u8)(ioSize >> 20);
+    g.map_pages[ioAddress >> 20] = (u16)(ioSize >> 20);
     rsx_core_fifo_reset(0x1000u, 0x1000u);
     g.io_address = ioAddress;
     g.io_size = ioSize;

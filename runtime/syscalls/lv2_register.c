@@ -218,8 +218,7 @@ static int64_t sys_spu_thread_group_create_handler(ppu_context* ctx)
     if (!g) {
         fprintf(stderr, "[SPU] group_create: out of groups\n");
         fflush(stderr);
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EAGAIN;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)CELL_EAGAIN;
     }
     if (num > 8) num = 8;
     g->num_threads = num;
@@ -261,13 +260,11 @@ static int64_t sys_spu_thread_initialize_handler(ppu_context* ctx)
     if (!g) {
         fprintf(stderr, "[SPU] thread_init: group 0x%X not found\n", group_id);
         fflush(stderr);
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_ESRCH;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)CELL_ESRCH;
     }
     spu_thread_t* t = spu_alloc_thread();
     if (!t) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EAGAIN;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)CELL_EAGAIN;
     }
     t->group_id = group_id;
     t->index    = thread_num;
@@ -430,15 +427,14 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
 {
     uint32_t id = (uint32_t)ctx->gpr[3];
     spu_group_t* g = spu_find_group(id);
-    if (!g) { ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_ESRCH; return (int64_t)ctx->gpr[3]; }
+    if (!g) { return (int64_t)(int32_t)CELL_ESRCH; }
     for (uint32_t i = 0; i < g->num_threads && i < 8; i++) {
         uint32_t idx = g->thread_indices[i];
         if (idx < MAX_SPU_THREADS && s_spu_threads[idx].in_use &&
             *(volatile int*)&s_spu_threads[idx].running && s_spu_threads[idx].sctx) {
             fprintf(stderr, "[SPU] group_start id=0x%X: thread 0x%X still running -> CELL_ESTAT\n",
                     id, s_spu_threads[idx].tid);
-            ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_ESTAT;
-            return (int64_t)ctx->gpr[3];
+            return (int64_t)(int32_t)CELL_ESTAT;
         }
     }
     g->state = SPU_GROUP_STATE_RUNNING;
@@ -632,8 +628,7 @@ static int64_t sys_spu_thread_group_destroy_handler(ppu_context* ctx)
             fprintf(stderr, "[SPU] group_destroy id=0x%X: a thread is still running "
                             "-> CELL_EBUSY (nothing freed)\n", id);
             fflush(stderr);
-            ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EBUSY;
-            return (int64_t)ctx->gpr[3];
+            return (int64_t)(int32_t)CELL_EBUSY;
         }
         for (int i = 0; i < 8 && i < (int)g->num_threads; i++) {
             uint32_t idx = g->thread_indices[i];
@@ -685,12 +680,10 @@ static int64_t sys_spu_thread_get_exit_status_handler(ppu_context* ctx)
     uint32_t status_ea = (uint32_t)ctx->gpr[4];
     spu_thread_t* t = spu_find_thread(tid);
     if (!t) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010005;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010005;
     }
     if (t->running) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_ESTAT;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)CELL_ESTAT;
     }
     vm_write_be32(status_ea, (uint32_t)t->exit_status);
     ctx->gpr[3] = 0;
@@ -772,8 +765,7 @@ static int64_t sys_spu_thread_group_connect_event_handler(ppu_context* ctx)
     uint32_t queue_id = (uint32_t)ctx->gpr[4];
     spu_group_t* g = spu_find_group(group_id);
     if (!g) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010005;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010005;
     }
     g->event_queue_id = queue_id;
     fprintf(stderr, "[SPU] group_connect_event group=0x%X queue=0x%X\n",
@@ -922,8 +914,7 @@ static int64_t sys_spu_thread_connect_event_handler(ppu_context* ctx)
     fprintf(stderr, "[SPU] thread_connect_event tid=0x%X queue=0x%X et=0x%X spup=0x%X%s\n",
             tid, eq, et, (uint32_t)ctx->gpr[6], t ? "" : " (thread not found)");
     fflush(stderr);
-    ctx->gpr[3] = t ? 0 : (uint64_t)(int64_t)(int32_t)CELL_ESRCH;
-    return (int64_t)ctx->gpr[3];
+    return t ? 0 : (int64_t)(int32_t)CELL_ESRCH;
 }
 
 extern int sys_event_queue_push_by_id(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -968,17 +959,14 @@ static int64_t sys_spu_thread_write_ls_handler(ppu_context* ctx)
     uint32_t type      = (uint32_t)ctx->gpr[6];
     spu_thread_t* t = spu_find_thread(tid);
     if (!t) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010005;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010005;
     }
     if (ls_offset + type > SPU_LS_SIZE) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010002;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010002;
     }
     uint8_t* ls = spu_thread_get_or_alloc_ls(t);
     if (!ls) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010004;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010004;
     }
     switch (type) {
     case 1: ls[ls_offset] = (uint8_t)value; break;
@@ -991,8 +979,7 @@ static int64_t sys_spu_thread_write_ls_handler(ppu_context* ctx)
                 ls[ls_offset+i] = (uint8_t)(value >> ((7-i)*8));
             break;
     default:
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010002;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010002;
     }
     ctx->gpr[3] = 0;
     return 0;
@@ -1007,17 +994,14 @@ static int64_t sys_spu_thread_read_ls_handler(ppu_context* ctx)
     uint32_t type      = (uint32_t)ctx->gpr[6];
     spu_thread_t* t = spu_find_thread(tid);
     if (!t || !value_ea || !vm_base) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010005;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010005;
     }
     if (ls_offset + type > SPU_LS_SIZE) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010002;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010002;
     }
     uint8_t* ls = spu_thread_get_or_alloc_ls(t);
     if (!ls) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010004;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010004;
     }
     uint64_t value = 0;
     switch (type) {
@@ -1032,8 +1016,7 @@ static int64_t sys_spu_thread_read_ls_handler(ppu_context* ctx)
             value = (value << 8) | ls[ls_offset+i];
         break;
     default:
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010002;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010002;
     }
     uint8_t* p = vm_base + value_ea;
     for (int i = 0; i < 8; i++)
@@ -1081,6 +1064,13 @@ static uint16_t vm_read_be16(uint32_t a)
     return (uint16_t)((p[0] << 8) | p[1]);
 }
 
+uint32_t spu_segment_table_reserve(void)
+{
+    static uint32_t next;
+    const uint32_t span = 32u * 0x18u, area = 0x01000000u / span * span;
+    return 0x0D000000u + __atomic_fetch_add(&next, span, __ATOMIC_RELAXED) % area;
+}
+
 static int64_t sys_spu_image_import_handler(ppu_context* ctx)
 {
     extern uint8_t* vm_base;
@@ -1091,8 +1081,7 @@ static int64_t sys_spu_image_import_handler(ppu_context* ctx)
 
     if (!img_ea || !src_ea || !vm_base) {
         if (img_ea && vm_base) memset(vm_base + img_ea, 0, 16);
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EFAULT;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)CELL_EFAULT;
     }
 
     const uint8_t* e = vm_base + src_ea;
@@ -1100,8 +1089,7 @@ static int64_t sys_spu_image_import_handler(ppu_context* ctx)
         memset(vm_base + img_ea, 0, 16);
         fprintf(stderr, "[SPU] image_import img=0x%08X src=0x%08X -- not an ELF\n", img_ea, src_ea);
         fflush(stderr);
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_ENOEXEC;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)CELL_ENOEXEC;
     }
 
     uint32_t entry   = vm_read_be32(src_ea + 0x18);
@@ -1111,8 +1099,7 @@ static int64_t sys_spu_image_import_handler(ppu_context* ctx)
     uint16_t phnum   = vm_read_be16(src_ea + 0x2C);
     if (phentsz == 0) phentsz = 0x20;
 
-    static uint32_t s_spu_seg_bump = 0x0D000000u;
-    uint32_t segs_ea = s_spu_seg_bump;
+    const uint32_t segs_ea = spu_segment_table_reserve();
     int nsegs = 0;
 
     for (uint16_t i = 0; i < phnum && nsegs < 32; i++) {
@@ -1141,9 +1128,6 @@ static int64_t sys_spu_image_import_handler(ppu_context* ctx)
             nsegs++;
         }
     }
-    s_spu_seg_bump += (uint32_t)nsegs * 0x18;
-    if (s_spu_seg_bump >= 0x0E000000u) s_spu_seg_bump = 0x0D000000u;
-
     vm_write_be32(img_ea + 0x00, 0);
     vm_write_be32(img_ea + 0x04, entry);
     vm_write_be32(img_ea + 0x08, nsegs ? segs_ea : 0);
@@ -1274,13 +1258,11 @@ static int64_t sys_spu_thread_write_snr_handler(ppu_context* ctx)
     uint32_t num = (uint32_t)ctx->gpr[4];
     uint32_t val = (uint32_t)ctx->gpr[5];
     if (num > 1) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010002;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010002;
     }
     spu_thread_t* t = spu_find_thread(tid);
     if (!t) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010005;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010005;
     }
     if (t->sctx) {
         int or_mode = (t->spu_cfg >> num) & 1;
@@ -1301,13 +1283,11 @@ static int64_t sys_spu_thread_set_spu_cfg_handler(ppu_context* ctx)
     uint32_t tid = (uint32_t)ctx->gpr[3];
     uint64_t val = (uint64_t)ctx->gpr[4];
     if (val & ~3ull) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010002;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010002;
     }
     spu_thread_t* t = spu_find_thread(tid);
     if (!t) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010005;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010005;
     }
     t->spu_cfg = (uint32_t)val;
     ctx->gpr[3] = 0;
@@ -1319,8 +1299,7 @@ static int64_t sys_spu_thread_get_spu_cfg_handler(ppu_context* ctx)
     uint32_t tid = (uint32_t)ctx->gpr[3];
     spu_thread_t* t = spu_find_thread(tid);
     if (!t) {
-        ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x80010005;
-        return (int64_t)ctx->gpr[3];
+        return (int64_t)(int32_t)0x80010005;
     }
     { uint32_t out_ea = (uint32_t)ctx->gpr[4];
       if (out_ea) { vm_write_be32(out_ea, 0); vm_write_be32(out_ea + 4, (uint32_t)t->spu_cfg); } }
@@ -1425,7 +1404,7 @@ lv2_syscall_table g_lv2_syscalls;
 
 extern void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
 
-static void hle_sys_spu_image_open(ppu_context* ctx) { (void)sys_spu_image_open_handler(ctx); }
+static void hle_sys_spu_image_open(ppu_context* ctx) { ctx->gpr[3] = (uint64_t)sys_spu_image_open_handler(ctx); }
 
 void lv2_init_syscalls(void)
 {

@@ -74,32 +74,6 @@ uint64_t host_monotonic_ns(void)
 }
 #endif
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint32_t* p = (uint32_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
-          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
-#endif
-    *p = val;
-}
-
-static void write_be64(uint32_t addr, uint64_t val)
-{
-    uint64_t* p = (uint64_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 56) & 0xFFULL) |
-          ((val >> 40) & 0xFF00ULL) |
-          ((val >> 24) & 0xFF0000ULL) |
-          ((val >>  8) & 0xFF000000ULL) |
-          ((val <<  8) & 0xFF00000000ULL) |
-          ((val << 24) & 0xFF0000000000ULL) |
-          ((val << 40) & 0xFF000000000000ULL) |
-          ((val << 56) & 0xFF00000000000000ULL);
-#endif
-    *p = val;
-}
-
 int64_t sys_timer_usleep(ppu_context* ctx)
 {
     uint64_t usec = LV2_ARG_U64(ctx, 0);
@@ -151,8 +125,8 @@ int64_t sys_time_get_timezone(ppu_context* ctx)
     }
     standard_minutes = (int32_t)(local.tm_gmtoff / 60) - daylight_minutes;
 #endif
-    write_be32(zone_addr, (uint32_t)standard_minutes);
-    write_be32(dst_addr, (uint32_t)daylight_minutes);
+    vm_store_be32(zone_addr, (uint32_t)standard_minutes);
+    vm_store_be32(dst_addr, (uint32_t)daylight_minutes);
     return CELL_OK;
 }
 
@@ -177,10 +151,10 @@ int64_t sys_time_get_current_time(ppu_context* ctx)
 #endif
 
     if (sec_addr != 0) {
-        write_be64(sec_addr, sec);
+        vm_store_be64(sec_addr, sec);
     }
     if (nsec_addr != 0) {
-        write_be64(nsec_addr, nsec);
+        vm_store_be64(nsec_addr, nsec);
     }
 
     return CELL_OK;
@@ -305,7 +279,7 @@ int64_t sys_timer_create(ppu_context* ctx)
 
     uint32_t timer_id = (uint32_t)(slot + 1);
     if (id_out_addr != 0) {
-        write_be32(id_out_addr, timer_id);
+        vm_store_be32(id_out_addr, timer_id);
     }
 
     return CELL_OK;

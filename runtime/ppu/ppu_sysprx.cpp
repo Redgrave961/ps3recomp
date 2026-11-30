@@ -84,6 +84,7 @@ static void sys_process_is_stack(ppu_context* ctx)
 #define CELL_EKRESOURCE_V 0x80010011u
 
 extern "C" void ppu_thread_note_block(uint64_t tid);
+extern "C" uint32_t spu_segment_table_reserve(void);
 
 static inline uint64_t err(uint32_t e) { return (uint64_t)(int64_t)(int32_t)e; }
 
@@ -444,7 +445,7 @@ static void hle_net_sendto(ppu_context* ctx) { ctx->gpr[3] = (uint32_t)ctx->gpr[
 #define SPU_IMG_SRC_MAX 32
 static struct { uint32_t img, src; } s_spu_img_src[SPU_IMG_SRC_MAX];
 
-extern "C" void ps3_spu_image_record(uint32_t img_ea, uint32_t src_ea)
+static void ps3_spu_image_record(uint32_t img_ea, uint32_t src_ea)
 {
     if (!img_ea || !src_ea) return;
     for (int i = 0; i < SPU_IMG_SRC_MAX; i++)
@@ -479,8 +480,8 @@ static void hle_sys_spu_image_import(ppu_context* ctx)
     uint32_t phoff   = vm_read32(src_ea + 0x1C);
     uint16_t phentsz = (uint16_t)((e[0x2A] << 8) | e[0x2B]); if (!phentsz) phentsz = 0x20;
     uint16_t phnum   = (uint16_t)((e[0x2C] << 8) | e[0x2D]);
-    static uint32_t s_seg_bump = 0x0D000000u;
-    uint32_t segs_ea = s_seg_bump; int nsegs = 0;
+    const uint32_t segs_ea = spu_segment_table_reserve();
+    int nsegs = 0;
     for (uint16_t i = 0; i < phnum && nsegs < 32; i++) {
         uint32_t ph = phoff + (uint32_t)i * phentsz;
         if (vm_read32(src_ea + ph + 0x00) != 1) continue;
@@ -500,8 +501,6 @@ static void hle_sys_spu_image_import(ppu_context* ctx)
             vm_write32(seg + 0x10, 0); vm_write32(seg + 0x14, 0); nsegs++;
         }
     }
-    s_seg_bump += (uint32_t)nsegs * 0x18;
-    if (s_seg_bump >= 0x0E000000u) s_seg_bump = 0x0D000000u;
     ps3_spu_image_record(img_ea, src_ea);
     spu_raw_note_image(src_ea, entry);
     vm_write32(img_ea + 0x00, 0);

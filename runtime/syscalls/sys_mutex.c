@@ -8,12 +8,6 @@ sys_mutex_info g_sys_mutexes[SYS_MUTEX_MAX];
 
 static ps3_lock s_mtx_table_lock;
 
-static inline void write_be32(uint32_t addr, uint32_t val)
-{
-    const uint32_t b = __builtin_bswap32(val);
-    memcpy(vm_to_host(addr), &b, 4);
-}
-
 static uint32_t queue_protocol(const sys_mutex_info* m)
 {
     return m->protocol == SYS_SYNC_FIFO ? PS3_SYNC_FIFO : PS3_SYNC_PRIORITY;
@@ -110,7 +104,7 @@ int64_t sys_mutex_create(ppu_context* ctx)
     __atomic_store_n(&m->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_mtx_table_lock);
 
-    write_be32(id_out_addr, (uint32_t)(slot + 1));
+    vm_store_be32(id_out_addr, (uint32_t)(slot + 1));
     return CELL_OK;
 }
 

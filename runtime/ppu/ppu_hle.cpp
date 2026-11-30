@@ -18,7 +18,7 @@ extern "C" void ps3_hle_register(uint32_t nid, const char* name, void* handler)
     ps3_nid_table_add(&g_hle_nids, nid, name, handler);
 }
 
-extern "C" uint32_t ps3_hle_count(void) { return g_hle_inited ? g_hle_nids.count : 0; }
+static uint32_t ps3_hle_count(void) { return g_hle_inited ? g_hle_nids.count : 0; }
 
 typedef void (*hle_ctx_fn)(ppu_context*);
 #define HLE_CTX_CAP 256

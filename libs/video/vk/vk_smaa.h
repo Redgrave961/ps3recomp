@@ -1,7 +1,6 @@
 #pragma once
 
-#include "vk_device.h"
-#include "../rsx_spirv.h"
+#include "vk_pass.h"
 
 #include <iterator>
 #include <utility>
@@ -29,18 +28,10 @@ public:
                    VkImage dst_img, VkImageView dst_view, VkFormat dst_format, VkExtent2D out);
 
 private:
-    struct tex {
-        VkImage handle = VK_NULL_HANDLE;
-        VmaAllocation mem = nullptr;
-        VkImageView view = VK_NULL_HANDLE;
-    };
-
-    bool create_image(tex& out, VkFormat format, uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImageAspectFlags view_aspect);
-    void destroy_image(tex& t);
-    void retire(tex& t);
+    void retire(pass_image& t);
     bool ensure_targets(uint32_t w, uint32_t h, VkFormat out_format, bool need_out);
     VkPipeline blend_pipeline(VkFormat format);
-    bool upload_luts(VkCommandBuffer cmd, uint64_t submit_ticket);
+    void upload_luts(VkCommandBuffer cmd, uint64_t submit_ticket);
     bool create_downscale();
 
     static constexpr VkFormat k_down_formats[] = { VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_FORMAT_B8G8R8A8_UNORM,
@@ -65,8 +56,8 @@ private:
     VkFormat m_stencil_format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags m_stencil_aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
 
-    tex m_area;
-    tex m_search;
+    pass_image m_area;
+    pass_image m_search;
     VkBuffer m_lut_stage = VK_NULL_HANDLE;
     VmaAllocation m_lut_stage_mem = nullptr;
     uint64_t m_lut_upload_ticket = 0;
@@ -75,12 +66,12 @@ private:
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     VkFormat m_out_format = VK_FORMAT_UNDEFINED;
-    tex m_edges;
-    tex m_blend;
-    tex m_stencil;
-    tex m_out;
+    pass_image m_edges;
+    pass_image m_blend;
+    pass_image m_stencil;
+    pass_image m_out;
     uint64_t m_used = 0;
-    std::vector<std::pair<uint64_t, tex>> m_retired;
+    std::vector<std::pair<uint64_t, pass_image>> m_retired;
 };
 
 }

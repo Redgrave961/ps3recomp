@@ -30,7 +30,7 @@
 
   #ifndef DEFINE_AUDIO_GUID
     #define DEFINE_AUDIO_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) \
-            const GUID name = { l, w1, w2, { b1, b2, b3, b4, b5, b6, b7, b8 } }
+            static const GUID name = { l, w1, w2, { b1, b2, b3, b4, b5, b6, b7, b8 } }
   #endif
   DEFINE_AUDIO_GUID(ps3r_CLSID_MMDeviceEnumerator, 0xBCDE0395,0xE52F,0x467C,0x8E,0x3D,0xC4,0x57,0x92,0x91,0x69,0x2E);
   DEFINE_AUDIO_GUID(ps3r_IID_IMMDeviceEnumerator,  0xA95664D2,0x9614,0x4F35,0xA7,0x46,0xDE,0x8D,0xB6,0x36,0x17,0xE6);

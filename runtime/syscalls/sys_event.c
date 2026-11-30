@@ -10,18 +10,6 @@ sys_event_flag_info  g_sys_event_flags[SYS_EVENT_FLAG_MAX];
 
 static ps3_lock s_evt_table_lock;
 
-static inline void write_be32(uint32_t addr, uint32_t val)
-{
-    const uint32_t b = __builtin_bswap32(val);
-    memcpy(vm_to_host(addr), &b, 4);
-}
-
-static inline void write_be64(uint32_t addr, uint64_t val)
-{
-    const uint64_t b = __builtin_bswap64(val);
-    memcpy(vm_to_host(addr), &b, 8);
-}
-
 static uint32_t proto_of(uint32_t protocol)
 {
     return protocol == 1 ? PS3_SYNC_FIFO : PS3_SYNC_PRIORITY;
@@ -74,7 +62,7 @@ int64_t sys_event_queue_create(ppu_context* ctx)
     __atomic_store_n(&q->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_evt_table_lock);
 
-    if (id_out_addr != 0) write_be32(id_out_addr, (uint32_t)(slot + 1));
+    if (id_out_addr != 0) vm_store_be32(id_out_addr, (uint32_t)(slot + 1));
     return CELL_OK;
 }
 
@@ -175,10 +163,10 @@ int64_t sys_event_queue_receive(ppu_context* ctx)
     ctx->gpr[6] = a2;
     ctx->gpr[7] = a3;
     if (event_addr != 0) {
-        write_be64(event_addr,      a0);
-        write_be64(event_addr + 8,  a1);
-        write_be64(event_addr + 16, a2);
-        write_be64(event_addr + 24, a3);
+        vm_store_be64(event_addr,      a0);
+        vm_store_be64(event_addr + 8,  a1);
+        vm_store_be64(event_addr + 16, a2);
+        vm_store_be64(event_addr + 24, a3);
     }
     return CELL_OK;
 }
@@ -198,10 +186,10 @@ int64_t sys_event_queue_tryreceive(ppu_context* ctx)
         const sys_event_t* e = &q->buffer[q->head];
         if (event_addr != 0) {
             const uint32_t o = event_addr + (uint32_t)received * 32u;
-            write_be64(o,      e->source);
-            write_be64(o + 8,  e->data1);
-            write_be64(o + 16, e->data2);
-            write_be64(o + 24, e->data3);
+            vm_store_be64(o,      e->source);
+            vm_store_be64(o + 8,  e->data1);
+            vm_store_be64(o + 16, e->data2);
+            vm_store_be64(o + 24, e->data3);
         }
         const int next = q->head + 1;
         q->head = next < q->capacity ? next : 0;
@@ -210,7 +198,7 @@ int64_t sys_event_queue_tryreceive(ppu_context* ctx)
     }
     ps3_lock_release(&q->lock);
 
-    if (count_addr != 0) write_be32(count_addr, (uint32_t)received);
+    if (count_addr != 0) vm_store_be32(count_addr, (uint32_t)received);
     return CELL_OK;
 }
 
@@ -283,7 +271,7 @@ int64_t sys_event_port_create(ppu_context* ctx)
     p->connected_queue = 0;
     ps3_lock_release(&s_evt_table_lock);
 
-    if (id_out_addr != 0) write_be32(id_out_addr, (uint32_t)(slot + 1));
+    if (id_out_addr != 0) vm_store_be32(id_out_addr, (uint32_t)(slot + 1));
     return CELL_OK;
 }
 
@@ -400,7 +388,7 @@ int64_t sys_event_flag_create(ppu_context* ctx)
     __atomic_store_n(&f->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_evt_table_lock);
 
-    write_be32(id_out_addr, (uint32_t)(slot + 1));
+    vm_store_be32(id_out_addr, (uint32_t)(slot + 1));
     return CELL_OK;
 }
 
@@ -466,7 +454,7 @@ int64_t sys_event_flag_wait(ppu_context* ctx)
             result = w.arg[2];
         }
     }
-    if (result_addr) write_be64(result_addr, result);
+    if (result_addr) vm_store_be64(result_addr, result);
     return rc;
 }
 
@@ -487,7 +475,7 @@ int64_t sys_event_flag_trywait(ppu_context* ctx)
     f->pattern = pat;
     ps3_lock_release(&f->lock);
     if (!hit) return (int64_t)(int32_t)CELL_EBUSY;
-    if (result_addr) write_be64(result_addr, result);
+    if (result_addr) vm_store_be64(result_addr, result);
     return CELL_OK;
 }
 
@@ -539,7 +527,7 @@ int64_t sys_event_flag_cancel(ppu_context* ctx)
 {
     sys_event_flag_info* f = flag_get(LV2_ARG_U32(ctx, 0));
     const uint32_t num_addr = LV2_ARG_PTR(ctx, 1);
-    if (num_addr) write_be32(num_addr, 0);
+    if (num_addr) vm_store_be32(num_addr, 0);
     if (!f) return (int64_t)(int32_t)CELL_ESRCH;
 
     ps3_waiter* wake = NULL;
@@ -553,7 +541,7 @@ int64_t sys_event_flag_cancel(ppu_context* ctx)
     }
     ps3_lock_release(&f->lock);
     wake_list(wake);
-    if (num_addr) write_be32(num_addr, n);
+    if (num_addr) vm_store_be32(num_addr, n);
     return CELL_OK;
 }
 
@@ -562,14 +550,14 @@ int64_t sys_event_flag_get(ppu_context* ctx)
     sys_event_flag_info* f = flag_get(LV2_ARG_U32(ctx, 0));
     const uint32_t out_addr = LV2_ARG_PTR(ctx, 1);
     if (!f) {
-        if (out_addr) write_be64(out_addr, 0);
+        if (out_addr) vm_store_be64(out_addr, 0);
         return (int64_t)(int32_t)CELL_ESRCH;
     }
     if (!out_addr) return (int64_t)(int32_t)CELL_EFAULT;
     ps3_lock_acquire(&f->lock);
     const uint64_t pat = f->pattern;
     ps3_lock_release(&f->lock);
-    write_be64(out_addr, pat);
+    vm_store_be64(out_addr, pat);
     return CELL_OK;
 }
 

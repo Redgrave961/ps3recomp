@@ -7,12 +7,6 @@ sys_semaphore_info g_sys_semaphores[SYS_SEMAPHORE_MAX];
 
 static ps3_lock s_sem_table_lock;
 
-static inline void write_be32(uint32_t addr, uint32_t val)
-{
-    const uint32_t b = __builtin_bswap32(val);
-    memcpy(vm_to_host(addr), &b, 4);
-}
-
 static sys_semaphore_info* sem_get(uint32_t id)
 {
     if (id == 0 || id > SYS_SEMAPHORE_MAX) return NULL;
@@ -52,7 +46,7 @@ int64_t sys_semaphore_create(ppu_context* ctx)
     __atomic_store_n(&s->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_sem_table_lock);
 
-    if (id_out_addr != 0) write_be32(id_out_addr, (uint32_t)(slot + 1));
+    if (id_out_addr != 0) vm_store_be32(id_out_addr, (uint32_t)(slot + 1));
     return CELL_OK;
 }
 
@@ -169,7 +163,7 @@ int64_t sys_semaphore_get_value(ppu_context* ctx)
     if (!s) return (int64_t)(int32_t)CELL_ESRCH;
     if (!out_addr) return (int64_t)(int32_t)CELL_EFAULT;
     const int32_t v = __atomic_load_n(&s->value, __ATOMIC_RELAXED);
-    write_be32(out_addr, (uint32_t)(v > 0 ? v : 0));
+    vm_store_be32(out_addr, (uint32_t)(v > 0 ? v : 0));
     return CELL_OK;
 }
 

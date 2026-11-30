@@ -53,16 +53,6 @@ static void bump_lock(void)   { pthread_mutex_lock(&s_bump_mtx); }
 static void bump_unlock(void) { pthread_mutex_unlock(&s_bump_mtx); }
 #endif
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint32_t* p = (uint32_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
-          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
-#endif
-    *p = val;
-}
-
 static uint32_t user_address(uint32_t size, uint32_t alignment)
 {
     uint64_t candidate = s_alloc_hint;
@@ -146,7 +136,7 @@ static int64_t memory_allocate(const ppu_context* ctx, uint64_t requested, uint3
     if (ct) ct->used_size += size;
     if (addr <= s_alloc_hint && addr + size > s_alloc_hint) s_alloc_hint = addr + size;
     bump_unlock();
-    if (addr_out) write_be32(addr_out, addr);
+    if (addr_out) vm_store_be32(addr_out, addr);
     return CELL_OK;
 }
 
@@ -192,8 +182,8 @@ int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
     if (out_addr != 0) {
         uint32_t total = SYS_MEM_USER_TOTAL;
         uint32_t avail = total - s_total_allocated;
-        write_be32(out_addr + 0, total);
-        write_be32(out_addr + 4, avail);
+        vm_store_be32(out_addr + 0, total);
+        vm_store_be32(out_addr + 4, avail);
     }
 
     return CELL_OK;
@@ -212,12 +202,12 @@ int64_t sys_memory_get_page_attribute(ppu_context* ctx)
     bump_unlock();
 
     if (attr_out != 0) {
-        write_be32(attr_out + 0x00, 0);
-        write_be32(attr_out + 0x04, 0x00040000);
-        write_be32(attr_out + 0x08, 0);
-        write_be32(attr_out + 0x0C, 0x00000008);
-        write_be32(attr_out + 0x10, page_size);
-        write_be32(attr_out + 0x14, 0);
+        vm_store_be32(attr_out + 0x00, 0);
+        vm_store_be32(attr_out + 0x04, 0x00040000);
+        vm_store_be32(attr_out + 0x08, 0);
+        vm_store_be32(attr_out + 0x0C, 0x00000008);
+        vm_store_be32(attr_out + 0x10, page_size);
+        vm_store_be32(attr_out + 0x14, 0);
     }
     return CELL_OK;
 }
@@ -241,7 +231,7 @@ int64_t sys_memory_container_create(ppu_context* ctx)
 
     uint32_t container_id = (uint32_t)(slot + 1);
     if (id_out_addr != 0) {
-        write_be32(id_out_addr, container_id);
+        vm_store_be32(id_out_addr, container_id);
     }
 
     return CELL_OK;
@@ -272,8 +262,8 @@ int64_t sys_memory_container_get_size(ppu_context* ctx)
             bump_lock();
             const uint32_t avail = SYS_MEM_USER_TOTAL - s_total_allocated;
             bump_unlock();
-            write_be32(out_addr + 0, SYS_MEM_USER_TOTAL);
-            write_be32(out_addr + 4, avail);
+            vm_store_be32(out_addr + 0, SYS_MEM_USER_TOTAL);
+            vm_store_be32(out_addr + 4, avail);
         }
         return CELL_OK;
     }
@@ -285,8 +275,8 @@ int64_t sys_memory_container_get_size(ppu_context* ctx)
         return (int64_t)(int32_t)CELL_ESRCH;
 
     if (out_addr != 0) {
-        write_be32(out_addr + 0, c->total_size);
-        write_be32(out_addr + 4, c->total_size - c->used_size);
+        vm_store_be32(out_addr + 0, c->total_size);
+        vm_store_be32(out_addr + 4, c->total_size - c->used_size);
     }
 
     return CELL_OK;
@@ -344,7 +334,7 @@ int64_t sys_mmapper_allocate_address(ppu_context* ctx)
     { static int n = 0; if (PS3_LOG_FIRST(n, 256))
         fprintf(stderr, "[sys_mmapper] allocate_address(size=0x%llX, align=0x%llX) -> 0x%08X\n",
                 (unsigned long long)size, (unsigned long long)alignment, addr); }
-    if (out) write_be32(out, addr);
+    if (out) vm_store_be32(out, addr);
     return CELL_OK;
 }
 
@@ -410,7 +400,7 @@ int64_t sys_mmapper_allocate_shared_memory(ppu_context* ctx)
 
     uint32_t shm_id = (uint32_t)(slot + 1);
     if (id_out != 0) {
-        write_be32(id_out, shm_id);
+        vm_store_be32(id_out, shm_id);
     }
 
     return CELL_OK;
@@ -430,7 +420,7 @@ int64_t sys_mmapper_allocate_memory(ppu_context* ctx)
     if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
 
     if (addr_out != 0)
-        write_be32(addr_out, addr);
+        vm_store_be32(addr_out, addr);
 
     { static int n = 0; if (PS3_LOG_FIRST(n, 4))
         fprintf(stderr, "[sys_memory] mmapper_allocate_memory size=0x%X -> 0x%08X\n",
@@ -439,7 +429,7 @@ int64_t sys_mmapper_allocate_memory(ppu_context* ctx)
     return CELL_OK;
 }
 
-int64_t sys_mmapper_allocate_memory_from_container(ppu_context* ctx)
+static int64_t sys_mmapper_allocate_memory_from_container(ppu_context* ctx)
 {
     (void)ctx;
     return CELL_OK;

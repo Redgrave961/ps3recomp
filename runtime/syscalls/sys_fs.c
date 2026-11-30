@@ -22,32 +22,6 @@ static void fs_slot_lock(void)   { pthread_mutex_lock(&s_fs_slot_lock); }
 static void fs_slot_unlock(void) { pthread_mutex_unlock(&s_fs_slot_lock); }
 #endif
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint32_t* p = (uint32_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
-          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
-#endif
-    *p = val;
-}
-
-static void write_be64(uint32_t addr, uint64_t val)
-{
-    uint64_t* p = (uint64_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 56) & 0xFFULL) |
-          ((val >> 40) & 0xFF00ULL) |
-          ((val >> 24) & 0xFF0000ULL) |
-          ((val >>  8) & 0xFF000000ULL) |
-          ((val <<  8) & 0xFF00000000ULL) |
-          ((val << 24) & 0xFF0000000000ULL) |
-          ((val << 40) & 0xFF000000000000ULL) |
-          ((val << 56) & 0xFF00000000000000ULL);
-#endif
-    *p = val;
-}
-
 const char* ppu_vfs_root = ".";
 
 static void fs_normalize_sep(char* p) {
@@ -264,7 +238,7 @@ int64_t sys_fs_open(ppu_context* ctx)
     fprintf(stderr, "[sys_fs] open OK: %s\n", host_path);
 
     int32_t fd = slot + 3;
-    write_be32(fd_out, (uint32_t)fd);
+    vm_store_be32(fd_out, (uint32_t)fd);
 
     return CELL_OK;
 }
@@ -287,7 +261,7 @@ int64_t sys_fs_read(ppu_context* ctx)
     size_t nread = ps3_vfile_read(vm_to_host(buf_addr), (size_t)size, f->fp);
 
     if (nread_addr != 0) {
-        write_be64(nread_addr, (uint64_t)nread);
+        vm_store_be64(nread_addr, (uint64_t)nread);
     }
 
     return CELL_OK;
@@ -303,14 +277,14 @@ int64_t sys_fs_write(ppu_context* ctx)
     int slot = fd - 3;
     if (slot < 0 || slot >= SYS_FS_FD_MAX) {
         if (nwritten_addr != 0)
-            write_be64(nwritten_addr, size);
+            vm_store_be64(nwritten_addr, size);
         return CELL_OK;
     }
 
     sys_fs_fd_info* f = &g_sys_fs_fds[slot];
     if (!f->active || !f->fp) {
         if (nwritten_addr != 0)
-            write_be64(nwritten_addr, size);
+            vm_store_be64(nwritten_addr, size);
         return CELL_OK;
     }
 
@@ -319,7 +293,7 @@ int64_t sys_fs_write(ppu_context* ctx)
     if (ps3_vfile_host(f->fp)) fflush(ps3_vfile_host(f->fp));
 
     if (nwritten_addr != 0) {
-        write_be64(nwritten_addr, (uint64_t)nwritten);
+        vm_store_be64(nwritten_addr, (uint64_t)nwritten);
     }
 
     return CELL_OK;
@@ -357,14 +331,14 @@ int64_t sys_fs_lseek(ppu_context* ctx)
     int slot = fd - 3;
     if (slot < 0 || slot >= SYS_FS_FD_MAX) {
         if (pos_addr)
-            write_be64(pos_addr, 0);
+            vm_store_be64(pos_addr, 0);
         return 0;
     }
 
     sys_fs_fd_info* f = &g_sys_fs_fds[slot];
     if (!f->active || !f->fp) {
         if (pos_addr)
-            write_be64(pos_addr, 0);
+            vm_store_be64(pos_addr, 0);
         return 0;
     }
 
@@ -384,7 +358,7 @@ int64_t sys_fs_lseek(ppu_context* ctx)
     int64_t pos = ps3_vfile_tell(f->fp);
 
     if (pos_addr != 0) {
-        write_be64(pos_addr, (uint64_t)pos);
+        vm_store_be64(pos_addr, (uint64_t)pos);
     }
 
     return CELL_OK;
@@ -395,14 +369,14 @@ static void fill_cell_stat(uint32_t stat_addr, const ps3_vstat* st)
     uint32_t mode = CELL_FS_S_IRUSR | CELL_FS_S_IRGRP | CELL_FS_S_IROTH | CELL_FS_S_IWUSR;
     mode |= st->is_dir ? CELL_FS_S_IFDIR | CELL_FS_S_IXUSR : CELL_FS_S_IFREG;
 
-    write_be32(stat_addr + 0x00, mode);
-    write_be32(stat_addr + 0x04, 0);
-    write_be32(stat_addr + 0x08, 0);
-    write_be64(stat_addr + 0x0C, (uint64_t)st->atime);
-    write_be64(stat_addr + 0x14, (uint64_t)st->mtime);
-    write_be64(stat_addr + 0x1C, (uint64_t)st->ctime);
-    write_be64(stat_addr + 0x24, st->size);
-    write_be64(stat_addr + 0x2C, 4096ULL);
+    vm_store_be32(stat_addr + 0x00, mode);
+    vm_store_be32(stat_addr + 0x04, 0);
+    vm_store_be32(stat_addr + 0x08, 0);
+    vm_store_be64(stat_addr + 0x0C, (uint64_t)st->atime);
+    vm_store_be64(stat_addr + 0x14, (uint64_t)st->mtime);
+    vm_store_be64(stat_addr + 0x1C, (uint64_t)st->ctime);
+    vm_store_be64(stat_addr + 0x24, st->size);
+    vm_store_be64(stat_addr + 0x2C, 4096ULL);
 }
 
 int64_t sys_fs_stat(ppu_context* ctx)
@@ -480,7 +454,7 @@ int64_t sys_fs_opendir(ppu_context* ctx)
     fs_slot_unlock();
 
     int32_t dir_fd = slot + 1;
-    write_be32(fd_out, (uint32_t)dir_fd);
+    vm_store_be32(fd_out, (uint32_t)dir_fd);
 
     return CELL_OK;
 }
@@ -501,7 +475,7 @@ int64_t sys_fs_readdir(ppu_context* ctx)
     int is_dir = 0;
     const char* name = ps3_vdir_next(d->dir, &is_dir);
     if (!name) {
-        if (nread_addr != 0) write_be64(nread_addr, 0);
+        if (nread_addr != 0) vm_store_be64(nread_addr, 0);
         return CELL_OK;
     }
 
@@ -516,7 +490,7 @@ int64_t sys_fs_readdir(ppu_context* ctx)
     }
 
     if (nread_addr != 0) {
-        write_be64(nread_addr, (uint64_t)(name ? 0x102 : 0));
+        vm_store_be64(nread_addr, (uint64_t)(name ? 0x102 : 0));
     }
 
     return CELL_OK;

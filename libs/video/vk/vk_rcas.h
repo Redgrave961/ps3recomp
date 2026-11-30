@@ -1,5 +1,6 @@
 #pragma once
 
+#include "vk_pass.h"
 #include "vk_smaa.h"
 
 #include <utility>
@@ -16,13 +17,6 @@ public:
                         bool for_sample, uint64_t submit_ticket, VkImage direct_img = VK_NULL_HANDLE, VkImageView direct_view = VK_NULL_HANDLE);
 
 private:
-    struct retired_target {
-        uint64_t at;
-        VkImage image;
-        VmaAllocation mem;
-        VkImageView view;
-    };
-
     VkPipeline pipeline_for(VkFormat format);
     bool ensure_target(VkFormat format, uint32_t width, uint32_t height);
 
@@ -34,14 +28,12 @@ private:
     VkShaderModule m_vs = VK_NULL_HANDLE;
     VkShaderModule m_fs = VK_NULL_HANDLE;
     std::vector<std::pair<VkFormat, VkPipeline>> m_pipes;
-    VkImage m_image = VK_NULL_HANDLE;
-    VmaAllocation m_mem = nullptr;
-    VkImageView m_view = VK_NULL_HANDLE;
+    pass_image m_target;
     VkFormat m_format = VK_FORMAT_UNDEFINED;
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     uint64_t m_used = 0;
-    std::vector<retired_target> m_retired;
+    std::vector<std::pair<uint64_t, pass_image>> m_retired;
 };
 
 }

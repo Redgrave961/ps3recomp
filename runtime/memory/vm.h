@@ -325,6 +325,18 @@ static inline void* vm_to_host(uint32_t addr)
     return (void*)(vm_base + addr);
 }
 
+static inline void vm_store_be32(uint32_t addr, uint32_t val)
+{
+    const uint32_t b = __builtin_bswap32(val);
+    memcpy(vm_to_host(addr), &b, 4);
+}
+
+static inline void vm_store_be64(uint32_t addr, uint64_t val)
+{
+    const uint64_t b = __builtin_bswap64(val);
+    memcpy(vm_to_host(addr), &b, 8);
+}
+
 #ifdef __cplusplus
 }
 #endif

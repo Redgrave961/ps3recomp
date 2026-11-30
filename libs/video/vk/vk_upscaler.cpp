@@ -305,28 +305,6 @@ void mat4_mul_transpose_f64(const float a[16], const float b[16], float out[16])
     }
 }
 
-void transition_image(VkCommandBuffer cmd, VkImage img, VkImageAspectFlags aspect,
-                      VkImageLayout old_l, VkImageLayout new_l,
-                      VkPipelineStageFlags2 src_s, VkAccessFlags2 src_a,
-                      VkPipelineStageFlags2 dst_s, VkAccessFlags2 dst_a)
-{
-    VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-    b.srcStageMask = src_s;
-    b.srcAccessMask = src_a;
-    b.dstStageMask = dst_s;
-    b.dstAccessMask = dst_a;
-    b.oldLayout = old_l;
-    b.newLayout = new_l;
-    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = img;
-    b.subresourceRange = { aspect, 0, 1, 0, 1 };
-    VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-    dep.imageMemoryBarrierCount = 1;
-    dep.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd, &dep);
-}
-
 FfxApiResource ffx_resource(const upscale_image& img, uint32_t usage, uint32_t state)
 {
     FfxApiResource r{};
@@ -370,12 +348,6 @@ ffxReturnCode_t ffx_upscale(void* context, VkCommandBuffer cmd, const upscale_im
     ffxContext ctx = static_cast<ffxContext>(context);
     return g_ffx.dispatch(&ctx, &dd.header);
 }
-
-struct scratch_image {
-    VkImage image = VK_NULL_HANDLE;
-    VmaAllocation mem = nullptr;
-    VkImageView view = VK_NULL_HANDLE;
-};
 
 }
 
@@ -445,94 +417,20 @@ void upscaler::collect(uint64_t reached)
 
 bool upscaler::init_mv_pipeline(VkPipelineCache cache)
 {
-    VkSamplerCreateInfo si{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-    si.magFilter = VK_FILTER_NEAREST;
-    si.minFilter = VK_FILTER_NEAREST;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    VK_TRY(vkCreateSampler(m_d->dev, &si, nullptr, &m_sampler));
-    VkDescriptorSetLayoutBinding b[3]{};
-    b[0] = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
-    b[1] = { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
-    b[2] = { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
-    VkDescriptorSetLayoutCreateInfo li{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = 3;
-    li.pBindings = b;
-    VK_TRY(vkCreateDescriptorSetLayout(m_d->dev, &li, nullptr, &m_mv_set));
-    const VkPushConstantRange pc{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 96 };
-    VkPipelineLayoutCreateInfo pi{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    pi.setLayoutCount = 1;
-    pi.pSetLayouts = &m_mv_set;
-    pi.pushConstantRangeCount = 1;
-    pi.pPushConstantRanges = &pc;
-    VK_TRY(vkCreatePipelineLayout(m_d->dev, &pi, nullptr, &m_mv_layout));
-    rsx_spv_blob blob{};
-    if (rsx_spv_motion_vectors(&blob) != 0) {
-        rsx_spv_blob_free(&blob);
-        return false;
-    }
-    VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    mi.codeSize = (size_t)blob.count * 4u;
-    mi.pCode = blob.words;
-    VkShaderModule mod = VK_NULL_HANDLE;
-    VkResult r = vkCreateShaderModule(m_d->dev, &mi, nullptr, &mod);
-    rsx_spv_blob_free(&blob);
-    VK_TRY(r);
-    VkComputePipelineCreateInfo ci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-    ci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main" };
-    ci.layout = m_mv_layout;
-    r = vk_create_pipeline(*m_d, cache, ci, m_mv_pipe);
-    vkDestroyShaderModule(m_d->dev, mod, nullptr);
-    VK_TRY(r);
-
-    blob = {};
-    if (rsx_spv_upscale_alpha(&blob) != 0) {
-        rsx_spv_blob_free(&blob);
-        return false;
-    }
-    mi.codeSize = (size_t)blob.count * 4u;
-    mi.pCode = blob.words;
-    r = vkCreateShaderModule(m_d->dev, &mi, nullptr, &mod);
-    rsx_spv_blob_free(&blob);
-    VK_TRY(r);
-    ci.stage.module = mod;
-    r = vk_create_pipeline(*m_d, cache, ci, m_alpha_pipe);
-    vkDestroyShaderModule(m_d->dev, mod, nullptr);
-    VK_TRY(r);
-    return true;
+    m_sampler = make_sampler(m_d->dev, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    const VkDescriptorType sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    return m_sampler &&
+           push_layout(m_d->dev, { sampled, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sampled }, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_COMPUTE_BIT,
+                       96, m_mv_set, m_mv_layout) &&
+           compute_pipeline(*m_d, cache, m_mv_layout, rsx_spv_motion_vectors, m_mv_pipe) &&
+           compute_pipeline(*m_d, cache, m_mv_layout, rsx_spv_upscale_alpha, m_alpha_pipe);
 }
 
 bool upscaler::ensure_image(work_image& img, VkFormat format, uint32_t width, uint32_t height)
 {
     if (img.image && img.format == format && img.w == width && img.h == height) return true;
     destroy_image(img);
-    VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-    ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = format;
-    ii.extent = { width, height, 1 };
-    ii.mipLevels = 1;
-    ii.arrayLayers = 1;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VmaAllocationCreateInfo ai{};
-    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(m_d->vma, &ii, &ai, &img.image, &img.mem, nullptr) != VK_SUCCESS) {
-        img = {};
-        return false;
-    }
-    VkImageViewCreateInfo vi{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    vi.image = img.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = format;
-    vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    if (vkCreateImageView(m_d->dev, &vi, nullptr, &img.view) != VK_SUCCESS) {
-        destroy_image(img);
-        return false;
-    }
+    if (!pass_image_create(*m_d, img, format, width, height, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return false;
     img.format = format;
     img.w = width;
     img.h = height;
@@ -684,46 +582,27 @@ bool upscaler::warm_ffx(void* ctx, const prepared& key)
         { VK_FORMAT_R16G16_SFLOAT, tier.width, tier.height, k_input, k_color, k_color },
         { VK_FORMAT_R16G16B16A16_SFLOAT, key.display_w, key.display_h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, k_color, k_color },
     };
-    scratch_image img[4];
+    pass_image img[4];
     bool ok = true;
-    for (int i = 0; i < 4 && ok; i++) {
-        VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-        ii.imageType = VK_IMAGE_TYPE_2D;
-        ii.format = specs[i].format;
-        ii.extent = { specs[i].w, specs[i].h, 1 };
-        ii.mipLevels = 1;
-        ii.arrayLayers = 1;
-        ii.samples = VK_SAMPLE_COUNT_1_BIT;
-        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ii.usage = specs[i].usage;
-        VmaAllocationCreateInfo ai{};
-        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        ok = vmaCreateImage(m_d->vma, &ii, &ai, &img[i].image, &img[i].mem, nullptr) == VK_SUCCESS;
-        if (!ok) break;
-        VkImageViewCreateInfo vi{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-        vi.image = img[i].image;
-        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = specs[i].format;
-        vi.subresourceRange = { specs[i].view_aspect, 0, 1, 0, 1 };
-        ok = vkCreateImageView(m_d->dev, &vi, nullptr, &img[i].view) == VK_SUCCESS;
-    }
+    for (int i = 0; i < 4 && ok; i++)
+        ok = pass_image_create(*m_d, img[i], specs[i].format, specs[i].w, specs[i].h, specs[i].usage, specs[i].view_aspect);
     if (ok)
         ok = submit_once([&](VkCommandBuffer cmd) {
             const VkClearColorValue zero{};
             const VkClearDepthStencilValue far_depth{ 1.f, 0 };
             for (int i = 0; i < 3; i++) {
                 const VkImageSubresourceRange sr{ specs[i].aspect, 0, 1, 0, 1 };
-                transition_image(cmd, img[i].image, specs[i].aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                 VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                transition(cmd, img[i].image, specs[i].aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
                 if (specs[i].aspect & VK_IMAGE_ASPECT_DEPTH_BIT)
                     vkCmdClearDepthStencilImage(cmd, img[i].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &far_depth, 1, &sr);
                 else
                     vkCmdClearColorImage(cmd, img[i].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &sr);
-                transition_image(cmd, img[i].image, specs[i].aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                transition(cmd, img[i].image, specs[i].aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                  VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             }
-            transition_image(cmd, img[3].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            transition(cmd, img[3].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                              VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
             rsx_vk_upscale_frame frame{};
             frame.reset = 1;
@@ -734,10 +613,7 @@ bool upscaler::warm_ffx(void* ctx, const prepared& key)
                                { img[2].image, img[2].view, specs[2].format, specs[2].w, specs[2].h },
                                { img[3].image, img[3].view, specs[3].format, specs[3].w, specs[3].h }, frame) == FFX_API_RETURN_OK;
         });
-    for (scratch_image& s : img) {
-        if (s.view) vkDestroyImageView(m_d->dev, s.view, nullptr);
-        if (s.image) vmaDestroyImage(m_d->vma, s.image, s.mem);
-    }
+    for (pass_image& s : img) pass_image_destroy(*m_d, s);
     return ok;
 }
 
@@ -1106,7 +982,7 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
         return false;
     }
 
-    transition_image(cmd, m_mv.image, VK_IMAGE_ASPECT_COLOR_BIT,
+    transition(cmd, m_mv.image, VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
@@ -1128,21 +1004,15 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
     pc.djx = frame.reset ? 0.f : (frame.prev_jitter_x - frame.jitter_x);
     pc.djy = frame.reset ? 0.f : (frame.prev_jitter_y - frame.jitter_y);
 
-    const VkDescriptorImageInfo imgs[3] = {
-        { m_sampler, depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-        { VK_NULL_HANDLE, m_mv.view, VK_IMAGE_LAYOUT_GENERAL },
-        { m_sampler, velocity, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-    };
-    VkWriteDescriptorSet w[3]{};
-    w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[0] };
-    w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &imgs[1] };
-    w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[2] };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mv_pipe);
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mv_layout, 0, 3, w);
+    push_images(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mv_layout,
+                { { m_sampler, depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                  { VK_NULL_HANDLE, m_mv.view, VK_IMAGE_LAYOUT_GENERAL },
+                  { m_sampler, velocity, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } });
     vkCmdPushConstants(cmd, m_mv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd, (render_w + 7u) / 8u, (render_h + 7u) / 8u, 1);
 
-    transition_image(cmd, m_mv.image, VK_IMAGE_ASPECT_COLOR_BIT,
+    transition(cmd, m_mv.image, VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -1152,7 +1022,7 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
     upscale_image target = output;
     if (keep_alpha) {
         if (!m_alpha_pipe || !ensure_image(m_alpha, VK_FORMAT_R16G16B16A16_SFLOAT, display_w, display_h)) return false;
-        transition_image(cmd, m_alpha.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+        transition(cmd, m_alpha.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
         target = { m_alpha.image, m_alpha.view, VK_FORMAT_R16G16B16A16_SFLOAT, display_w, display_h };
     }
@@ -1198,7 +1068,7 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
 
 void upscaler::merge_alpha(VkCommandBuffer cmd, const upscale_image& color, const upscale_image& output, const rsx_vk_upscale_frame& frame)
 {
-    transition_image(cmd, m_alpha.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    transition(cmd, m_alpha.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     struct {
@@ -1207,17 +1077,11 @@ void upscaler::merge_alpha(VkCommandBuffer cmd, const upscale_image& color, cons
         float jx, jy;
     } pc{ output.width, output.height, 1.f / (float)output.width, 1.f / (float)output.height, frame.jitter_x / (float)color.width,
           frame.jitter_y / (float)color.height };
-    const VkDescriptorImageInfo imgs[3] = {
-        { m_sampler, m_alpha.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-        { VK_NULL_HANDLE, output.view, VK_IMAGE_LAYOUT_GENERAL },
-        { m_sampler, color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-    };
-    VkWriteDescriptorSet w[3]{};
-    w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[0] };
-    w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &imgs[1] };
-    w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[2] };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_alpha_pipe);
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mv_layout, 0, 3, w);
+    push_images(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mv_layout,
+                { { m_sampler, m_alpha.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                  { VK_NULL_HANDLE, output.view, VK_IMAGE_LAYOUT_GENERAL },
+                  { m_sampler, color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } });
     vkCmdPushConstants(cmd, m_mv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd, (output.width + 7u) / 8u, (output.height + 7u) / 8u, 1);
 }

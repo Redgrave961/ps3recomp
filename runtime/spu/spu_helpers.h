@@ -317,67 +317,6 @@ next_outer:;
     *p_dst = dst;
 }
 
-static inline u128 spu_absdb(u128 a, u128 b);
-static inline u128 spu_avgb(u128 a, u128 b);
-static inline u128 spu_ceqb(u128 a, u128 b);
-static inline u128 spu_cgtb(u128 a, u128 b);
-static inline u128 spu_clgtb(u128 a, u128 b);
-static inline u128 spu_ceqh(u128 a, u128 b);
-static inline u128 spu_cgth(u128 a, u128 b);
-static inline u128 spu_clgth(u128 a, u128 b);
-static inline u128 spu_ah(u128 a, u128 b);
-static inline u128 spu_sfh(u128 a, u128 b);
-static inline u128 spu_shlh(u128 a, u128 b);
-static inline u128 spu_roth(u128 a, u128 b);
-static inline u128 spu_rothm(u128 a, u128 b);
-static inline u128 spu_rothma(u128 a, u128 b);
-static inline u128 spu_shl(u128 a, u128 b);
-static inline u128 spu_rot(u128 a, u128 b);
-static inline u128 spu_rotm(u128 a, u128 b);
-static inline u128 spu_rotma(u128 a, u128 b);
-static inline u128 spu_cg(u128 a, u128 b);
-static inline u128 spu_bg(u128 a, u128 b);
-static inline u128 spu_mpy(u128 a, u128 b);
-static inline u128 spu_mpyu(u128 a, u128 b);
-static inline u128 spu_mpyh(u128 a, u128 b);
-static inline u128 spu_mpyhh(u128 a, u128 b);
-static inline u128 spu_mpyhhu(u128 a, u128 b);
-static inline u128 spu_mpys(u128 a, u128 b);
-static inline u128 spu_sumb(u128 a, u128 b);
-static inline u128 spu_ceqbi(u128 a, int32_t imm);
-static inline u128 spu_cgtbi(u128 a, int32_t imm);
-static inline u128 spu_clgtbi(u128 a, int32_t imm);
-static inline u128 spu_ceqhi(u128 a, int32_t imm);
-static inline u128 spu_cgthi(u128 a, int32_t imm);
-static inline u128 spu_clgthi(u128 a, int32_t imm);
-static inline u128 spu_ahi(u128 a, int32_t imm);
-static inline u128 spu_sfhi(u128 a, int32_t imm);
-static inline u128 spu_mpyi(u128 a, int32_t imm);
-static inline u128 spu_mpyui(u128 a, int32_t imm);
-static inline u128 spu_rothi(u128 a, int sh);
-static inline u128 spu_roti(u128 a, int sh);
-static inline u128 spu_rotmahi(u128 a, int i7);
-static inline u128 spu_rotmai(u128 a, int i7);
-static inline u128 spu_mpya(u128 a, u128 b, u128 c);
-static inline u128 spu_mpyhha(u128 a, u128 b, u128 t);
-static inline u128 spu_mpyhhau(u128 a, u128 b, u128 t);
-static inline u128 spu_addx(u128 a, u128 b, u128 t);
-static inline u128 spu_sfx(u128 a, u128 b, u128 t);
-static inline u128 spu_cgx(u128 a, u128 b, u128 t);
-static inline u128 spu_bgx(u128 a, u128 b, u128 t);
-static inline u128 spu_cntb(u128 a);
-static inline u128 spu_xsbh(u128 a);
-static inline u128 spu_xshw(u128 a);
-static inline u128 spu_clz(u128 a);
-static inline u128 spu_xswd(u128 a);
-static inline u128 spu_orx(u128 a);
-static inline u128 spu_gb(u128 a);
-static inline u128 spu_gbh(u128 a);
-static inline u128 spu_gbb(u128 a);
-static inline u128 spu_fsm(u128 a);
-static inline u128 spu_fsmh(u128 a);
-static inline u128 spu_fsmb(u128 a);
-
 static inline u128 spu_splat_u32(uint32_t v) {
     u128 r; r._u32[0]=v; r._u32[1]=v; r._u32[2]=v; r._u32[3]=v; return r;
 }
@@ -725,7 +664,7 @@ static inline u128 spu_shufb(u128 a, u128 b, u128 c) {
 }
 #define spu_shufb_ref spu_shufb
 #endif
-#if defined(__SSE4_1__)
+#if SPU_X86
 static inline u128 spu_shufb_ins(u128 a, u128 b, u128 c) {
     __m128i A, B, C; memcpy(&A, &a, 16); memcpy(&B, &b, 16); memcpy(&C, &c, 16);
     const __m128i out = _mm_blendv_epi8(_mm_shuffle_epi8(A, _mm_xor_si128(C, _mm_set1_epi8(3))),

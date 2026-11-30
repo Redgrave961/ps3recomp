@@ -396,7 +396,7 @@ image* renderer::native_image(surface& s, image& source)
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         barrier(c, low, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        if (m_downscale.record_direct(c, source.view, low.view, low.format, w, h, source.width, source.height)) {
+        if (m_downscale.record_direct(c, source.view, low.view, low.format, w, h, sx)) {
             invalidate_graphics_state();
             s.native_version = s.version;
             return &low;

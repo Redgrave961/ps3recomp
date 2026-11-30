@@ -6,16 +6,6 @@ sys_vm_map_info g_sys_vm_maps[SYS_VM_MAX];
 
 static uint32_t s_vm_bump_ptr = SYS_VM_REGION_BASE;
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint32_t* p = (uint32_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
-          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
-#endif
-    *p = val;
-}
-
 static sys_vm_map_info* find_map(uint32_t addr)
 {
     for (int i = 0; i < SYS_VM_MAX; i++) {
@@ -59,7 +49,7 @@ int64_t sys_vm_memory_map(ppu_context* ctx)
     m->psize  = psize;
 
     if (addr_out != 0)
-        write_be32(addr_out, base);
+        vm_store_be32(addr_out, base);
 
     fprintf(stderr, "[sys_vm] memory_map(vsize=0x%X, psize=0x%X) -> 0x%08X\n",
             vsize, psize, base);

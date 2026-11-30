@@ -287,49 +287,14 @@ bool trophy_toast::create(vk_device& d, VkPipelineCache cache)
         m_hold_ns = (uint64_t)(s * 1e9);
     }
 
-    VkSamplerCreateInfo si{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-    si.magFilter = VK_FILTER_LINEAR;
-    si.minFilter = VK_FILTER_LINEAR;
-    si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    VK_TRY(vkCreateSampler(d.dev, &si, nullptr, &m_sampler));
-
-    VkDescriptorSetLayoutBinding b{};
-    b.binding = 0;
-    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    b.descriptorCount = 1;
-    b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    VkDescriptorSetLayoutCreateInfo li{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = 1;
-    li.pBindings = &b;
-    VK_TRY(vkCreateDescriptorSetLayout(d.dev, &li, nullptr, &m_set));
-
-    const VkPushConstantRange pc{ VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 20 };
-    VkPipelineLayoutCreateInfo pi{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    pi.setLayoutCount = 1;
-    pi.pSetLayouts = &m_set;
-    pi.pushConstantRangeCount = 1;
-    pi.pPushConstantRanges = &pc;
-    VK_TRY(vkCreatePipelineLayout(d.dev, &pi, nullptr, &m_layout));
-
-    rsx_spv_blob vs_blob{}, fs_blob{};
-    if (rsx_spv_overlay_vs(&vs_blob) != 0 || rsx_spv_overlay_fs(&fs_blob) != 0) {
-        rsx_spv_blob_free(&vs_blob);
-        rsx_spv_blob_free(&fs_blob);
+    m_sampler = make_sampler(d.dev, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    if (!m_sampler ||
+        !push_layout(d.dev, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER }, VK_SHADER_STAGE_FRAGMENT_BIT,
+                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 20, m_set, m_layout))
         return false;
-    }
-    VkShaderModuleCreateInfo mi{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    mi.codeSize = (size_t)vs_blob.count * 4u;
-    mi.pCode = vs_blob.words;
-    VkResult rv = vkCreateShaderModule(d.dev, &mi, nullptr, &m_vs);
-    mi.codeSize = (size_t)fs_blob.count * 4u;
-    mi.pCode = fs_blob.words;
-    VkResult rf = rv == VK_SUCCESS ? vkCreateShaderModule(d.dev, &mi, nullptr, &m_fs) : rv;
-    rsx_spv_blob_free(&vs_blob);
-    rsx_spv_blob_free(&fs_blob);
-    VK_TRY(rf);
+    m_vs = shader_module(d.dev, rsx_spv_overlay_vs);
+    m_fs = shader_module(d.dev, rsx_spv_overlay_fs);
+    if (!m_vs || !m_fs) return false;
     std::thread([this] { worker_main(); }).detach();
     return true;
 }
@@ -360,33 +325,10 @@ void trophy_toast::worker_main()
     }
 }
 
-bool trophy_toast::ensure_pipeline(VkFormat format)
+VkPipeline trophy_toast::pipeline_for(VkFormat format)
 {
-    if (m_pipe && m_pipe_format == format) return true;
-    if (m_pipe) {
-        {
-            std::lock_guard<std::mutex> hold(m_d->queue_lock);
-            vkDeviceWaitIdle(m_d->dev);
-        }
-        vkDestroyPipeline(m_d->dev, m_pipe, nullptr);
-        m_pipe = VK_NULL_HANDLE;
-    }
-    VkPipelineShaderStageCreateInfo stages[2]{};
-    stages[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, m_vs, "main" };
-    stages[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, m_fs, "main" };
-    VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
-    VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-    VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
-    vp.viewportCount = 1;
-    vp.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
-    rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = VK_CULL_MODE_NONE;
-    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    rs.lineWidth = 1.f;
-    VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    for (const auto& [f, pipe] : m_pipes)
+        if (f == format) return pipe;
     VkPipelineColorBlendAttachmentState ba{};
     ba.blendEnable = VK_TRUE;
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -396,30 +338,12 @@ bool trophy_toast::ensure_pipeline(VkFormat format)
     ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
-    cb.attachmentCount = 1;
-    cb.pAttachments = &ba;
-    const VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-    VkPipelineDynamicStateCreateInfo dy{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    dy.dynamicStateCount = 2;
-    dy.pDynamicStates = dyn;
-    VkPipelineRenderingCreateInfo ri{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachmentFormats = &format;
-    VkGraphicsPipelineCreateInfo gi{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri };
-    gi.stageCount = 2;
-    gi.pStages = stages;
-    gi.pVertexInputState = &vi;
-    gi.pInputAssemblyState = &ia;
-    gi.pViewportState = &vp;
-    gi.pRasterizationState = &rs;
-    gi.pMultisampleState = &ms;
-    gi.pColorBlendState = &cb;
-    gi.pDynamicState = &dy;
-    gi.layout = m_layout;
-    if (vk_create_pipeline(*m_d, m_cache, gi, m_pipe) != VK_SUCCESS) return false;
-    m_pipe_format = format;
-    return true;
+    pass_state state;
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    state.blend = &ba;
+    const VkPipeline pipe = pass_pipeline(*m_d, m_cache, m_layout, m_vs, m_fs, format, state);
+    if (pipe) m_pipes.emplace_back(format, pipe);
+    return pipe;
 }
 
 void trophy_toast::ensure_font()
@@ -566,11 +490,9 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& o
 
 void trophy_toast::retire_current()
 {
-    if (m_img || m_stage) {
-        m_retired.push_back({ m_img, m_mem, m_view, m_stage, m_stage_mem, 0 });
-        m_img = VK_NULL_HANDLE;
-        m_mem = VK_NULL_HANDLE;
-        m_view = VK_NULL_HANDLE;
+    if (m_card.image || m_stage) {
+        m_retired.push_back({ m_card, m_stage, m_stage_mem, 0 });
+        m_card = {};
         m_stage = VK_NULL_HANDLE;
         m_stage_mem = VK_NULL_HANDLE;
     }
@@ -580,8 +502,7 @@ void trophy_toast::gc_retired()
 {
     for (auto it = m_retired.begin(); it != m_retired.end();) {
         if (++it->age >= 6u) {
-            if (it->view) vkDestroyImageView(m_d->dev, it->view, nullptr);
-            if (it->img) vmaDestroyImage(m_d->vma, it->img, it->mem);
+            pass_image_destroy(*m_d, it->card);
             if (it->stage) vmaDestroyBuffer(m_d->vma, it->stage, it->stage_mem);
             it = m_retired.erase(it);
         } else {
@@ -614,57 +535,19 @@ void trophy_toast::upload_card(VkCommandBuffer cmd)
     std::memcpy(bai.pMappedData, m_pixels.data(), bytes);
     vmaFlushAllocation(m_d->vma, m_stage_mem, 0, bytes);
 
-    VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-    ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ii.extent = { m_tex_w, m_tex_h, 1 };
-    ii.mipLevels = 1;
-    ii.arrayLayers = 1;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VmaAllocationCreateInfo ia{};
-    ia.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(m_d->vma, &ii, &ia, &m_img, &m_mem, nullptr) != VK_SUCCESS) {
+    if (!pass_image_create(*m_d, m_card, VK_FORMAT_R8G8B8A8_UNORM, m_tex_w, m_tex_h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
         retire_current();
         return;
     }
-
-    VkImageViewCreateInfo vi{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    vi.image = m_img;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
-    vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    if (vkCreateImageView(m_d->dev, &vi, nullptr, &m_view) != VK_SUCCESS) {
-        retire_current();
-        return;
-    }
-
-    VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-    b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.image = m_img;
-    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-    dep.imageMemoryBarrierCount = 1;
-    dep.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd, &dep);
-
+    barrier(cmd, { image_barrier(m_card.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT) });
     VkBufferImageCopy reg{};
     reg.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     reg.imageExtent = { m_tex_w, m_tex_h, 1 };
-    vkCmdCopyBufferToImage(cmd, m_stage, m_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
-
-    b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier2(cmd, &dep);
+    vkCmdCopyBufferToImage(cmd, m_stage, m_card.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
+    barrier(cmd, { image_barrier(m_card.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT) });
 }
 
 void trophy_toast::play_chime()
@@ -767,7 +650,8 @@ bool trophy_toast::record(VkCommandBuffer cmd, VkImage target, VkImageView targe
     if (!m_active) return false;
 
     if (m_needs_upload) upload_card(cmd);
-    if (!m_view || !ensure_pipeline(format)) return false;
+    const VkPipeline pipe = m_card.view ? pipeline_for(format) : VK_NULL_HANDLE;
+    if (!pipe) return false;
 
     const uint64_t t = toast_now_ns() - m_start_ns;
     float e = 1.f;
@@ -797,56 +681,15 @@ bool trophy_toast::record(VkCommandBuffer cmd, VkImage target, VkImageView targe
         e,
     };
 
-    VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-    b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    b.image = target;
-    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-    dep.imageMemoryBarrierCount = 1;
-    dep.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd, &dep);
-
-    VkRenderingAttachmentInfo att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-    att.imageView = target_view;
-    att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-    ri.renderArea = { { 0, 0 }, extent };
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &att;
-    vkCmdBeginRendering(cmd, &ri);
-
-    const VkViewport vp{ 0.f, 0.f, (float)extent.width, (float)extent.height, 0.f, 1.f };
-    const VkRect2D sc{ { 0, 0 }, extent };
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &sc);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipe);
-
-    const VkDescriptorImageInfo img_info{ m_sampler, m_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-    w.dstBinding = 0;
-    w.descriptorCount = 1;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = &img_info;
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &w);
-    vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
-    vkCmdDraw(cmd, 4, 1, 0, 0);
-    vkCmdEndRendering(cmd);
-
-    b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
-    b.dstAccessMask = 0;
-    b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vkCmdPipelineBarrier2(cmd, &dep);
+    barrier(cmd, { image_barrier(target, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT) });
+    draw_pass(cmd, { target_view, extent, VK_ATTACHMENT_LOAD_OP_LOAD }, pipe, m_layout,
+              { { m_sampler, m_card.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } }, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, pc,
+              sizeof pc, 4);
+    barrier(cmd, { image_barrier(target, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE,
+                                 0) });
     return true;
 }
 

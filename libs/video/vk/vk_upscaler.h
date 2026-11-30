@@ -1,7 +1,7 @@
 #pragma once
 
 #include "rsx_vk.h"
-#include "vk_device.h"
+#include "vk_pass.h"
 
 #include <array>
 #include <atomic>
@@ -53,10 +53,7 @@ private:
     void retire(std::function<void()> release);
     void retire_async(std::function<void()> release);
     bool init_mv_pipeline(VkPipelineCache cache);
-    struct work_image {
-        VkImage image = VK_NULL_HANDLE;
-        VmaAllocation mem = nullptr;
-        VkImageView view = VK_NULL_HANDLE;
+    struct work_image : pass_image {
         VkFormat format = VK_FORMAT_UNDEFINED;
         uint32_t w = 0, h = 0;
     };

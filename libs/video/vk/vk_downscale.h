@@ -1,6 +1,6 @@
 #pragma once
 
-#include "vk_device.h"
+#include "vk_pass.h"
 
 #include <vector>
 
@@ -12,7 +12,7 @@ public:
     void record(VkCommandBuffer cmd, VkImageView src, VkImageView dst, uint32_t width, uint32_t height, uint32_t src_width,
                 uint32_t src_height) const;
     bool record_direct(VkCommandBuffer cmd, VkImageView src, VkImageView dst, VkFormat dst_format, uint32_t width, uint32_t height,
-                       uint32_t src_width, uint32_t src_height);
+                       uint32_t scale);
 
 private:
     struct gfx_pipe {
@@ -20,7 +20,6 @@ private:
         uint32_t scale = 0;
         VkPipeline pipe = VK_NULL_HANDLE;
     };
-    VkPipeline pipeline_for(VkFormat format, uint32_t scale);
 
     vk_device* m_d = nullptr;
     VkPipelineCache m_cache = VK_NULL_HANDLE;

@@ -27,7 +27,7 @@
 #endif
 extern "C" uint32_t ppu_prof_resolve_host(void* ra);
 
-extern "C" void ppu_guest_caller(char* out, size_t n)
+static void ppu_guest_caller(char* out, size_t n)
 {
     snprintf(out, n, "?");
     void* fr[24]; unsigned short cnt = RtlCaptureStackBackTrace(0, 24, fr, 0);

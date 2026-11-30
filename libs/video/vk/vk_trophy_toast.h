@@ -1,6 +1,6 @@
 #pragma once
 
-#include "vk_device.h"
+#include "vk_pass.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct SDL_AudioStream;
@@ -44,15 +45,13 @@ private:
     };
 
     struct retired_tex {
-        VkImage img = VK_NULL_HANDLE;
-        VmaAllocation mem = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
+        pass_image card;
         VkBuffer stage = VK_NULL_HANDLE;
         VmaAllocation stage_mem = VK_NULL_HANDLE;
         uint32_t age = 0;
     };
 
-    bool ensure_pipeline(VkFormat format);
+    VkPipeline pipeline_for(VkFormat format);
     void ensure_font();
     void render_card(const pending_item& item, uint32_t ref_h, card& out);
     void upload_card(VkCommandBuffer cmd);
@@ -70,12 +69,9 @@ private:
     VkPipelineLayout m_layout = VK_NULL_HANDLE;
     VkShaderModule m_vs = VK_NULL_HANDLE;
     VkShaderModule m_fs = VK_NULL_HANDLE;
-    VkPipeline m_pipe = VK_NULL_HANDLE;
-    VkFormat m_pipe_format = VK_FORMAT_UNDEFINED;
+    std::vector<std::pair<VkFormat, VkPipeline>> m_pipes;
 
-    VkImage m_img = VK_NULL_HANDLE;
-    VmaAllocation m_mem = VK_NULL_HANDLE;
-    VkImageView m_view = VK_NULL_HANDLE;
+    pass_image m_card;
     VkBuffer m_stage = VK_NULL_HANDLE;
     VmaAllocation m_stage_mem = VK_NULL_HANDLE;
     uint32_t m_tex_w = 0, m_tex_h = 0;

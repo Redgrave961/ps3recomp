@@ -7,13 +7,6 @@ sys_rwlock_info g_sys_rwlocks[SYS_RWLOCK_MAX];
 
 static ps3_lock s_rw_table_lock;
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint8_t* p = (uint8_t*)vm_to_host(addr);
-    p[0] = (uint8_t)(val >> 24); p[1] = (uint8_t)(val >> 16);
-    p[2] = (uint8_t)(val >> 8);  p[3] = (uint8_t)val;
-}
-
 static sys_rwlock_info* rw_get(uint32_t id)
 {
     if (id == 0 || id > SYS_RWLOCK_MAX) return NULL;
@@ -80,7 +73,7 @@ int64_t sys_rwlock_create(ppu_context* ctx)
     __atomic_store_n(&r->active, 1, __ATOMIC_RELEASE);
     ps3_lock_release(&s_rw_table_lock);
 
-    if (id_out_addr != 0) write_be32(id_out_addr, (uint32_t)(slot + 1));
+    if (id_out_addr != 0) vm_store_be32(id_out_addr, (uint32_t)(slot + 1));
     return CELL_OK;
 }
 

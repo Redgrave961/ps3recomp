@@ -362,21 +362,7 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
         ps3_ft_name((uint32_t)(t - g_ppu_threads) + 1u, t->name);
     }
 
-    if (tid_out_addr != 0) {
-        uint64_t* out = (uint64_t*)vm_to_host(tid_out_addr);
-        uint64_t be_id = thread_id;
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-        be_id = ((be_id >> 56) & 0xFF) |
-                ((be_id >> 40) & 0xFF00) |
-                ((be_id >> 24) & 0xFF0000) |
-                ((be_id >>  8) & 0xFF000000ULL) |
-                ((be_id <<  8) & 0xFF00000000ULL) |
-                ((be_id << 24) & 0xFF0000000000ULL) |
-                ((be_id << 40) & 0xFF000000000000ULL) |
-                ((be_id << 56) & 0xFF00000000000000ULL);
-#endif
-        *out = be_id;
-    }
+    if (tid_out_addr != 0) vm_store_be64(tid_out_addr, thread_id);
 
     fprintf(stderr, "[SYS] sys_ppu_thread_create tid=%llu name=\"%s\" entry=0x%08llX arg=0x%llX stack=0x%X prio=%d flags=0x%llX\n",
             (unsigned long long)thread_id, t->name, (unsigned long long)entry, (unsigned long long)arg,
@@ -443,23 +429,7 @@ int64_t sys_ppu_thread_join(ppu_context* ctx)
     release_slot(t);
     table_unlock();
 
-    if (status_addr != 0) {
-        int64_t* out = (int64_t*)vm_to_host(status_addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-        uint64_t u = (uint64_t)es;
-        u = ((u >> 56) & 0xFF) |
-            ((u >> 40) & 0xFF00) |
-            ((u >> 24) & 0xFF0000) |
-            ((u >>  8) & 0xFF000000ULL) |
-            ((u <<  8) & 0xFF00000000ULL) |
-            ((u << 24) & 0xFF0000000000ULL) |
-            ((u << 40) & 0xFF000000000000ULL) |
-            ((u << 56) & 0xFF00000000000000ULL);
-        *out = (int64_t)u;
-#else
-        *out = es;
-#endif
-    }
+    if (status_addr != 0) vm_store_be64(status_addr, (uint64_t)es);
 
     return CELL_OK;
 }
@@ -517,36 +487,7 @@ int64_t sys_ppu_thread_get_priority(ppu_context* ctx)
         table_unlock();
         return (int64_t)(int32_t)CELL_ESRCH;
     }
-    if (!t) {
-        table_unlock();
-        if (prio_addr != 0) {
-            int32_t prio = PPU_DEFAULT_PRIORITY;
-            int32_t* out = (int32_t*)vm_to_host(prio_addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-            uint32_t u = (uint32_t)prio;
-            u = ((u >> 24) & 0xFF) | ((u >> 8) & 0xFF00) |
-                ((u <<  8) & 0xFF0000) | ((u << 24) & 0xFF000000u);
-            *out = (int32_t)u;
-#else
-            *out = prio;
-#endif
-        }
-        return CELL_OK;
-    }
-
-    if (prio_addr != 0) {
-        int32_t prio = t->priority;
-        int32_t* out = (int32_t*)vm_to_host(prio_addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-        uint32_t u = (uint32_t)prio;
-        u = ((u >> 24) & 0xFF) | ((u >> 8) & 0xFF00) |
-            ((u <<  8) & 0xFF0000) | ((u << 24) & 0xFF000000u);
-        *out = (int32_t)u;
-#else
-        *out = prio;
-#endif
-    }
-
+    if (prio_addr != 0) vm_store_be32(prio_addr, (uint32_t)(t ? t->priority : PPU_DEFAULT_PRIORITY));
     table_unlock();
     return CELL_OK;
 }
@@ -601,18 +542,7 @@ int64_t sys_ppu_thread_get_join_state(ppu_context* ctx)
     int32_t joinable = t ? t->joinable : 0;
     table_unlock();
 
-    if (out_addr != 0) {
-        int32_t* out = (int32_t*)vm_to_host(out_addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-        uint32_t u = (uint32_t)joinable;
-        u = ((u >> 24) & 0xFF) | ((u >> 8) & 0xFF00) |
-            ((u <<  8) & 0xFF0000) | ((u << 24) & 0xFF000000u);
-        *out = (int32_t)u;
-#else
-        *out = joinable;
-#endif
-    }
-
+    if (out_addr != 0) vm_store_be32(out_addr, (uint32_t)joinable);
     return CELL_OK;
 }
 
@@ -653,15 +583,8 @@ int64_t sys_ppu_thread_get_stack_information(ppu_context* ctx)
     table_unlock();
 
     if (out_addr != 0) {
-        uint32_t* out = (uint32_t*)vm_to_host(out_addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-        sa = ((sa >> 24) & 0xFF) | ((sa >> 8) & 0xFF00) |
-             ((sa <<  8) & 0xFF0000) | ((sa << 24) & 0xFF000000u);
-        ss = ((ss >> 24) & 0xFF) | ((ss >> 8) & 0xFF00) |
-             ((ss <<  8) & 0xFF0000) | ((ss << 24) & 0xFF000000u);
-#endif
-        out[0] = sa;
-        out[1] = ss;
+        vm_store_be32(out_addr, sa);
+        vm_store_be32(out_addr + 4, ss);
     }
     return CELL_OK;
 }

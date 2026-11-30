@@ -39,12 +39,7 @@ int64_t sys_cond_create(ppu_context* ctx)
         ps3_lock_release(&m->lock);
         __atomic_store_n(&c->active, 1, __ATOMIC_RELEASE);
         ps3_lock_release(&s_cond_table_lock);
-        if (out) {
-            uint8_t* p = vm_to_host(out);
-            const uint32_t id = i + 1;
-            p[0] = (uint8_t)(id >> 24); p[1] = (uint8_t)(id >> 16);
-            p[2] = (uint8_t)(id >> 8);  p[3] = (uint8_t)id;
-        }
+        if (out) vm_store_be32(out, (uint32_t)(i + 1));
         return CELL_OK;
     }
     ps3_lock_release(&s_cond_table_lock);
