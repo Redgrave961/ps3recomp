@@ -150,6 +150,7 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
     case 2:
         ctx->host_depth = 0;
         ctx->irq_frame = 0;
+        ctx->drain_ret_pc = 0;
         g_spu_trampoline_fn = 0;
         spu_indirect_branch(ctx);
         SPU_DRAIN(ctx);

@@ -13,6 +13,7 @@
 #include <vector>
 
 struct SDL_AudioStream;
+struct stbtt_fontinfo;
 
 namespace vk {
 
@@ -52,8 +53,7 @@ private:
     };
 
     VkPipeline pipeline_for(VkFormat format);
-    void ensure_font();
-    void render_card(const pending_item& item, uint32_t ref_h, card& out);
+    void render_card(const pending_item& item, uint32_t ref_h, card& out, const stbtt_fontinfo* font);
     void upload_card(VkCommandBuffer cmd);
     void retire_current();
     void gc_retired();
@@ -90,9 +90,6 @@ private:
     std::condition_variable m_work_cv;
     std::optional<card_job> m_job;
     std::optional<card> m_done;
-
-    bool m_font_tried = false;
-    std::vector<uint8_t> m_font_data;
 
     SDL_AudioStream* m_chime_stream = nullptr;
     std::chrono::steady_clock::time_point m_chime_end{};

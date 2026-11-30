@@ -4,17 +4,14 @@
 #include "../../network/sceNpTrophy.h"
 #include "../../system/cellSysutil.h"
 #include "../../codec/stb_image.h"
+#include "../../../runtime/platform/host_font.h"
 #include "ps3emu/thread_name.h"
-
-#define STB_TRUETYPE_IMPLEMENTATION
-#include "../../../third_party/stb/stb_truetype.h"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -43,31 +40,6 @@ const char* toast_heading()
     case 17: return "Voc\xC3\xAA ganhou um trof\xC3\xA9u.";
     default: return "You have earned a trophy.";
     }
-}
-
-uint32_t utf8_next(const char*& p)
-{
-    const unsigned char c = (unsigned char)*p;
-    if (!c) return 0;
-    if (c < 0x80) { p++; return c; }
-    if ((c & 0xE0) == 0xC0 && p[1]) {
-        uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | ((unsigned char)p[1] & 0x3F);
-        p += 2;
-        return cp;
-    }
-    if ((c & 0xF0) == 0xE0 && p[1] && p[2]) {
-        uint32_t cp = ((uint32_t)(c & 0x0F) << 12) | (((unsigned char)p[1] & 0x3F) << 6) | ((unsigned char)p[2] & 0x3F);
-        p += 3;
-        return cp;
-    }
-    if ((c & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
-        uint32_t cp = ((uint32_t)(c & 0x07) << 18) | (((unsigned char)p[1] & 0x3F) << 12) |
-                      (((unsigned char)p[2] & 0x3F) << 6) | ((unsigned char)p[3] & 0x3F);
-        p += 4;
-        return cp;
-    }
-    p++;
-    return '?';
 }
 
 inline uint8_t clamp_u8(float v)
@@ -153,14 +125,13 @@ void draw_trophy_cup(std::vector<uint8_t>& buf, int bw, int bh, int ox, int oy, 
     }
 }
 
-float measure_text(const stbtt_fontinfo* font, float scale, const char* s)
+float measure_text(const stbtt_fontinfo* font, float scale, const std::string& s)
 {
-    if (!font) return (float)std::strlen(s) * scale * 0.55f;
+    if (!font) return (float)s.size() * scale * 0.55f;
     float w = 0.f;
     uint32_t prev = 0;
-    while (*s) {
-        const uint32_t cp = utf8_next(s);
-        if (!cp) break;
+    for (size_t i = 0; i < s.size();) {
+        const uint32_t cp = next_cp(s, i);
         int adv = 0, lsb = 0;
         stbtt_GetCodepointHMetrics(font, (int)cp, &adv, &lsb);
         if (prev) w += stbtt_GetCodepointKernAdvance(font, (int)prev, (int)cp) * scale;
@@ -171,24 +142,21 @@ float measure_text(const stbtt_fontinfo* font, float scale, const char* s)
 }
 
 void draw_text(std::vector<uint8_t>& buf, int bw, int bh, const stbtt_fontinfo* font, float scale, int ascent_px,
-               float x, float y, const char* s, uint8_t r, uint8_t g, uint8_t b, float max_w)
+               float x, float y, const std::string& s, uint8_t r, uint8_t g, uint8_t b, float max_w)
 {
-    if (!font) return;
     std::string clipped(s);
-    if (max_w > 0.f && measure_text(font, scale, clipped.c_str()) > max_w) {
+    if (max_w > 0.f && measure_text(font, scale, clipped) > max_w) {
         const float dots = measure_text(font, scale, "...");
-        while (!clipped.empty() && measure_text(font, scale, clipped.c_str()) + dots > max_w) {
+        while (!clipped.empty() && measure_text(font, scale, clipped) + dots > max_w) {
             clipped.pop_back();
             while (!clipped.empty() && (((unsigned char)clipped.back() & 0xC0) == 0x80)) clipped.pop_back();
         }
         clipped += "...";
     }
-    const char* p = clipped.c_str();
     float cur_x = x;
     uint32_t prev = 0;
-    while (*p) {
-        const uint32_t cp = utf8_next(p);
-        if (!cp) break;
+    for (size_t i = 0; i < clipped.size();) {
+        const uint32_t cp = next_cp(clipped, i);
         if (prev) cur_x += stbtt_GetCodepointKernAdvance(font, (int)prev, (int)cp) * scale;
         int adv = 0, lsb = 0;
         stbtt_GetCodepointHMetrics(font, (int)cp, &adv, &lsb);
@@ -302,6 +270,8 @@ bool trophy_toast::create(vk_device& d, VkPipelineCache cache)
 void trophy_toast::worker_main()
 {
     ps3_thread_name("trophy toast");
+    font face;
+    const stbtt_fontinfo* const font_info = load_font(face, font_weight::regular) ? &face.info : nullptr;
     for (;;) {
         std::optional<card_job> job;
         {
@@ -317,7 +287,7 @@ void trophy_toast::worker_main()
         }
         if (!job) continue;
         card c;
-        render_card(job->item, job->ref_h, c);
+        render_card(job->item, job->ref_h, c, font_info);
         c.fresh = job->fresh;
         if (c.fresh) play_chime();
         std::lock_guard<std::mutex> hold(m_work_lock);
@@ -346,46 +316,8 @@ VkPipeline trophy_toast::pipeline_for(VkFormat format)
     return pipe;
 }
 
-void trophy_toast::ensure_font()
+void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& out, const stbtt_fontinfo* font)
 {
-    if (m_font_tried) return;
-    m_font_tried = true;
-    static const char* const k_paths[] = {
-#ifdef _WIN32
-        "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/tahoma.ttf",
-#else
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-#endif
-    };
-    for (const char* path : k_paths) {
-        FILE* f = std::fopen(path, "rb");
-        if (!f) continue;
-        std::fseek(f, 0, SEEK_END);
-        const long n = std::ftell(f);
-        std::fseek(f, 0, SEEK_SET);
-        if (n > 1024 && n < 32 * 1024 * 1024) {
-            m_font_data.resize((size_t)n);
-            if (std::fread(m_font_data.data(), 1, (size_t)n, f) == (size_t)n) {
-                std::fclose(f);
-                return;
-            }
-            m_font_data.clear();
-        }
-        std::fclose(f);
-    }
-}
-
-void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& out)
-{
-    ensure_font();
-    stbtt_fontinfo font{};
-    const bool has_font = !m_font_data.empty() && stbtt_InitFont(&font, m_font_data.data(), stbtt_GetFontOffsetForIndex(m_font_data.data(), 0));
-
     const float k = std::clamp((float)ref_h / 720.f, 0.75f, 3.0f);
     const int shadow = std::max(4, (int)std::lround(8.f * k));
     const int card_h = (int)std::lround(68.f * k);
@@ -398,17 +330,17 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& o
 
     const float head_px = 14.5f * k;
     const float title_px = 16.5f * k;
-    const float head_scale = has_font ? stbtt_ScaleForPixelHeight(&font, head_px) : head_px;
-    const float title_scale = has_font ? stbtt_ScaleForPixelHeight(&font, title_px) : title_px;
+    const float head_scale = font ? stbtt_ScaleForPixelHeight(font, head_px) : head_px;
+    const float title_scale = font ? stbtt_ScaleForPixelHeight(font, title_px) : title_px;
 
     int f_ascent = 0;
-    if (has_font) stbtt_GetFontVMetrics(&font, &f_ascent, nullptr, nullptr);
+    if (font) stbtt_GetFontVMetrics(font, &f_ascent, nullptr, nullptr);
     const int head_asc = (int)std::lround(f_ascent * head_scale);
     const int title_asc = (int)std::lround(f_ascent * title_scale);
 
-    const char* heading = toast_heading();
-    const float head_w = measure_text(has_font ? &font : nullptr, head_scale, heading);
-    const float title_w = measure_text(has_font ? &font : nullptr, title_scale, item.name.c_str());
+    const std::string heading = toast_heading();
+    const float head_w = measure_text(font, head_scale, heading);
+    const float title_w = measure_text(font, title_scale, item.name);
     const float text_col_w = std::max(head_w, (float)cup_sz + cup_gap + title_w);
 
     const int min_card_w = (int)std::lround(290.f * k);
@@ -478,13 +410,11 @@ void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& o
     const float line1_y = shadow + 12.f * k;
     const float line2_y = shadow + 36.f * k;
 
-    if (has_font) {
-        draw_text(buf, tex_w, tex_h, &font, head_scale, head_asc, (float)text_x, line1_y, heading, 198, 206, 218, max_text_w);
-    }
     draw_trophy_cup(buf, tex_w, tex_h, text_x, (int)std::lround(line2_y + 1.f * k), cup_sz, item.grade);
-    if (has_font) {
-        draw_text(buf, tex_w, tex_h, &font, title_scale, title_asc, (float)(text_x + cup_sz + cup_gap), line2_y,
-                  item.name.c_str(), 255, 255, 255, std::max(24.f, max_text_w - cup_sz - cup_gap));
+    if (font) {
+        draw_text(buf, tex_w, tex_h, font, head_scale, head_asc, (float)text_x, line1_y, heading, 198, 206, 218, max_text_w);
+        draw_text(buf, tex_w, tex_h, font, title_scale, title_asc, (float)(text_x + cup_sz + cup_gap), line2_y,
+                  item.name, 255, 255, 255, std::max(24.f, max_text_w - cup_sz - cup_gap));
     }
 }
 

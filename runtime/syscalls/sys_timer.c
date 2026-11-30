@@ -168,19 +168,6 @@ int64_t sys_time_get_timebase_frequency(ppu_context* ctx)
 
 static void timer_send_event(sys_timer_info* t);
 
-static uint64_t timer_now_us(void)
-{
-#ifdef _WIN32
-    static LARGE_INTEGER f;
-    if (!f.QuadPart) QueryPerformanceFrequency(&f);
-    LARGE_INTEGER n; QueryPerformanceCounter(&n);
-    return (uint64_t)(n.QuadPart / f.QuadPart) * 1000000ull +
-           (uint64_t)(n.QuadPart % f.QuadPart) * 1000000ull / (uint64_t)f.QuadPart;
-#else
-    return host_monotonic_ns() / 1000ull;
-#endif
-}
-
 #ifdef _WIN32
 static DWORD WINAPI timer_thread_proc(LPVOID param)
 {
@@ -381,7 +368,7 @@ int64_t sys_timer_start(ppu_context* ctx)
 
     t->period_usec = period;
     t->running     = 1;
-    t->next_expire = timer_now_us() + period;
+    t->next_expire = ps3_qpc_us() + period;
 
 #ifdef _WIN32
     t->stop_event    = CreateEventA(NULL, TRUE, FALSE, NULL);

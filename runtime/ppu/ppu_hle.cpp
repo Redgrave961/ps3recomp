@@ -111,8 +111,13 @@ static inline bool hle_toc_matches(uint64_t sp, uint64_t toc)
 
 extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 {
-    if (const hle_fast_fn f = hle_fast(nid))
-        if (f(ctx)) return;
+    if (const hle_fast_fn f = hle_fast(nid)) {
+        const uint64_t toc = ctx->gpr[2], sp = ctx->gpr[1];
+        if (f(ctx)) {
+            if (!hle_toc_matches(sp, toc)) vm_write64(sp + 0x28, toc);
+            return;
+        }
+    }
 
     struct _TocGuard { ppu_context* c; uint64_t toc, sp, ft0; uint32_t nid, lr; bool check_toc;
         ~_TocGuard(){ c->gpr[2] = toc;

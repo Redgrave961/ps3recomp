@@ -27,6 +27,8 @@ extern "C" void     ps3_hle_register_ctx(uint32_t nid, const char* name, void (*
 extern "C" void     vm_write32(uint64_t a, uint32_t v);
 extern "C" void     vm_write64(uint64_t a, uint64_t v);
 extern "C" int      sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_size);
+extern "C" int64_t  sys_fs_unlink(ppu_context* ctx);
+extern "C" int64_t  sys_fs_rmdir(ppu_context* ctx);
 extern "C" unsigned long long ps3_ms_now(void);
 #include "ps3emu/log_first.h"
 
@@ -282,7 +284,7 @@ static void cellFsWrite(ppu_context* ctx)
     fs_set_dir(fd, f, 2);
     size_t n = ps3_vfile_write(vm_base + buf, (size_t)nbytes, f);
     if (nwr_ptr) vm_write64(nwr_ptr, n);
-    ctx->gpr[3] = CELL_OK;
+    ctx->gpr[3] = n == nbytes ? CELL_OK : (uint64_t)(int64_t)CELL_FS_EIO;
 }
 
 static void cellFsLseek(ppu_context* ctx)
@@ -449,8 +451,8 @@ static void cellFsRename(ppu_context* ctx)
     ctx->gpr[3] = CELL_OK;
 }
 
-static void cellFsRmdir(ppu_context* ctx)  { ctx->gpr[3] = CELL_OK; }
-static void cellFsUnlink(ppu_context* ctx) { ctx->gpr[3] = CELL_OK; }
+static void cellFsRmdir(ppu_context* ctx)  { ctx->gpr[3] = (uint64_t)sys_fs_rmdir(ctx); }
+static void cellFsUnlink(ppu_context* ctx) { ctx->gpr[3] = (uint64_t)sys_fs_unlink(ctx); }
 static void cellFsFsync(ppu_context* ctx)
 {
     int fd = (int)(uint32_t)ctx->gpr[3];
