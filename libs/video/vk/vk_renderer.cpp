@@ -1827,6 +1827,7 @@ bool renderer::run_upscale(const rsx_vk_upscale_frame& frame)
     barrier(c, *out, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
+    const trace_span span(*this, c, "upscale %ux%u to %ux%u%s", color_in->width, color_in->height, out_w, out_h, frame.hdr ? " hdr" : "");
     const bool ok = m_upscaler.dispatch(
         c, upscale_mode, { color_in->handle, color_in->view, color_in->format, color_in->width, color_in->height },
         { m_scene_depth->img.handle, depth_view, m_scene_depth->img.format, m_scene_depth->img.width, m_scene_depth->img.height }, vel_view,

@@ -37,6 +37,41 @@ void pad_force_gamepad_style(int style);
 int pad_menu_active(void);
 int pad_prompt_input(int action, int menu);
 
+#define PAD_TOGGLE_DEPTH 16
+#define PAD_TOGGLE_WINDOW_NS 500000000ull
+#define PAD_TOGGLE_BACKLOG 4u
+
+typedef struct pad_toggles {
+    uint64_t at[PAD_TOGGLE_DEPTH];
+    uint8_t head, count, target, shown;
+} pad_toggles;
+
+static inline void pad_toggles_set(pad_toggles* t, int on, uint64_t now)
+{
+    if ((uint8_t)(on != 0) == t->target) return;
+    t->target = (uint8_t)(on != 0);
+    if (t->count == PAD_TOGGLE_DEPTH) {
+        t->head = (uint8_t)((t->head + 2) % PAD_TOGGLE_DEPTH);
+        t->count -= 2;
+    }
+    t->at[(t->head + t->count) % PAD_TOGGLE_DEPTH] = now;
+    t->count++;
+}
+
+static inline int pad_toggles_take(pad_toggles* t, uint64_t now)
+{
+    while (t->count >= 2 && (t->count > PAD_TOGGLE_BACKLOG || now > t->at[t->head] + PAD_TOGGLE_WINDOW_NS)) {
+        t->head = (uint8_t)((t->head + 2) % PAD_TOGGLE_DEPTH);
+        t->count -= 2;
+    }
+    if (t->count) {
+        t->shown ^= 1u;
+        t->head = (uint8_t)((t->head + 1) % PAD_TOGGLE_DEPTH);
+        t->count--;
+    }
+    return t->shown;
+}
+
 typedef struct pad_kbm_state {
     uint16_t buttons;
     uint8_t lx, ly, rx, ry;

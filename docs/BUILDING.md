@@ -31,7 +31,6 @@ Executables link statically; no Visual Studio or Windows SDK is needed.
 |---|---|---|
 | `PS3RECOMP_BUILD_TESTS` | `OFF` | Build and register the runtime tests |
 | `PS3RECOMP_OPT_FLAG` | `-O2` | Optimisation flag for every non-Debug configuration |
-| `PS3RECOMP_PAD_SDL` | `OFF` | Windows: SDL3 controller backend instead of XInput |
 
 `runtime/ppu/` is excluded from the library: it includes the lifter-generated
 `ppu_recomp.h`, so the port compiles it into its own target.

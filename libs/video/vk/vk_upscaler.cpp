@@ -231,13 +231,6 @@ float mode_ratio(int mode)
     return mode == RSX_VK_UPSCALE_OFF ? 1.0f : k_ratio[rsx_vk_mode_quality(mode)];
 }
 
-VkExtent2D output_tier(uint32_t w, uint32_t h)
-{
-    if (w <= 1920u && h <= 1080u) return { 1920u, 1080u };
-    if (w <= 3840u && h <= 2160u) return { 3840u, 2160u };
-    return { std::max(w, 7680u), std::max(h, 4320u) };
-}
-
 bool is_fsr(rsx_vk_upscaler u)
 {
     return u == RSX_VK_UPSCALER_FSR4 || u == RSX_VK_UPSCALER_FSR3;
@@ -567,7 +560,6 @@ bool upscaler::submit_once(const std::function<bool(VkCommandBuffer)>& record)
 
 bool upscaler::warm_ffx(rsx_vk_upscaler u, void* ctx, const prepared& key)
 {
-    const VkExtent2D tier = output_tier(key.display_w, key.display_h);
     struct spec {
         VkFormat format;
         uint32_t w, h;
@@ -580,7 +572,7 @@ bool upscaler::warm_ffx(rsx_vk_upscaler u, void* ctx, const prepared& key)
     const spec specs[4] = {
         { VK_FORMAT_R16G16B16A16_SFLOAT, key.render_w, key.render_h, k_input, k_color, k_color },
         { VK_FORMAT_D32_SFLOAT_S8_UINT, key.render_w, key.render_h, k_input, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_ASPECT_DEPTH_BIT },
-        { VK_FORMAT_R16G16_SFLOAT, tier.width, tier.height, k_input, k_color, k_color },
+        { VK_FORMAT_R16G16_SFLOAT, key.render_w, key.render_h, k_input, k_color, k_color },
         { VK_FORMAT_R16G16B16A16_SFLOAT, key.display_w, key.display_h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, k_color, k_color },
     };
     pass_image img[4];
@@ -620,8 +612,7 @@ bool upscaler::warm_ffx(rsx_vk_upscaler u, void* ctx, const prepared& key)
 
 bool upscaler::ffx_live(rsx_vk_upscaler u, uint32_t display_w, uint32_t display_h) const
 {
-    const VkExtent2D tier = output_tier(display_w, display_h);
-    return m_ffx_ctx && m_ffx_upscaler == u && m_ffx_dw == tier.width && m_ffx_dh == tier.height;
+    return m_ffx_ctx && m_ffx_upscaler == u && m_ffx_dw == display_w && m_ffx_dh == display_h;
 }
 
 bool upscaler::ensure_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t max_h)
@@ -940,8 +931,7 @@ void upscaler::prepare(prepared key)
         prepared done = key;
         const rsx_vk_upscaler u = rsx_vk_mode_upscaler(key.mode);
         if (is_fsr(u)) {
-            const VkExtent2D tier = output_tier(key.display_w, key.display_h);
-            done.handle = create_ffx_context(u, tier.width, tier.height);
+            done.handle = create_ffx_context(u, key.display_w, key.display_h);
             if (done.handle && !warm_ffx(u, done.handle, key)) std::fprintf(stderr, "[vk] FSR %s warm-up dispatch failed\n", m_fsr[u].version);
         } else {
             submit_once([&](VkCommandBuffer cmd) { return (done.handle = create_ngx_feature(cmd, key)) != nullptr; });
@@ -977,12 +967,11 @@ bool upscaler::ready(int mode, uint32_t display_w, uint32_t display_h)
     if (m_prep_done.handle) {
         const rsx_vk_upscaler done = rsx_vk_mode_upscaler(m_prep_done.mode);
         if (is_fsr(done)) {
-            const VkExtent2D t = output_tier(m_prep_done.display_w, m_prep_done.display_h);
             destroy_ffx_context();
             m_ffx_ctx = m_prep_done.handle;
             m_ffx_upscaler = done;
-            m_ffx_dw = t.width;
-            m_ffx_dh = t.height;
+            m_ffx_dw = m_prep_done.display_w;
+            m_ffx_dh = m_prep_done.display_h;
         } else {
             destroy_ngx_feature();
             m_ngx_handle = m_prep_done.handle;
@@ -1006,9 +995,8 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
     const uint32_t render_w = color.width, render_h = color.height, display_w = output.width, display_h = output.height;
     const rsx_vk_upscaler u = rsx_vk_mode_upscaler(mode);
     const bool fsr = is_fsr(u);
-    const VkExtent2D tier = output_tier(display_w, display_h);
-    if (!m_mv_pipe || !(caps() & rsx_vk_upscaler_cap(u)) || !ensure_image(m_mv, VK_FORMAT_R16G16_SFLOAT, tier.width, tier.height)) return false;
-    if (fsr ? !ensure_ffx_context(u, tier.width, tier.height)
+    if (!m_mv_pipe || !(caps() & rsx_vk_upscaler_cap(u)) || !ensure_image(m_mv, VK_FORMAT_R16G16_SFLOAT, render_w, render_h)) return false;
+    if (fsr ? !ensure_ffx_context(u, display_w, display_h)
             : !ensure_ngx_feature(cmd, { mode, render_w, render_h, display_w, display_h, nullptr })) {
         release_upscaler(u);
         return false;

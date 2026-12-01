@@ -276,36 +276,11 @@ The mixing thread renders 256-frame blocks into a single-producer, single-consum
 
 ## Input
 
-### Gamepad Backends
+### Gamepads
 
-| Platform | Primary Backend | Notes |
-|----------|----------------|-------|
-| Windows | XInput, or SDL3 with PS3RECOMP_PAD_SDL=ON | XInput: Xbox controllers; SDL3: DualSense/DualShock natively too |
-| Linux | SDL3 gamepad | Supports DualShock 3/4, Xbox, Switch Pro, etc. |
+SDL3 on both platforms: HID controllers (DualSense, DualShock, Switch Pro and others) report every HID input report in order, DirectInput devices use buffered data, XInput pads are sampled, and Linux reads the kernel event stream.
 
-### XInput (Windows)
-
-```c
-XINPUT_STATE state;
-if (XInputGetState(port, &state) == ERROR_SUCCESS) {
-    // Map to PS3 pad data
-    pad_data->button[0] |= (state.Gamepad.wButtons & XINPUT_GAMEPAD_A)
-                           ? CELL_PAD_CTRL_CROSS : 0;
-    pad_data->button[4] = (state.Gamepad.sThumbLX + 32768) >> 8;  // Left X
-    // ...
-}
-```
-
-### SDL3 gamepad
-
-```c
-SDL_Gamepad* gp = SDL_OpenGamepad(instance_id);
-if (gp) {
-    int16_t lx = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX);
-    bool cross = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_SOUTH);
-    // Map to PS3 pad data
-}
-```
+A dedicated thread services SDL every millisecond. Every button press and release, from SDL events and from keyboard and mouse events, enters a per-button queue (`pad_toggles` in `libs/input/pad_bindings.h`); each `cellPadGetData` delivers at most one change per button, so presses and releases shorter than a game frame reach the game in order. In sensor mode the pad reports at least every 10 ms, as a DualShock 3 does.
 
 ---
 

@@ -80,7 +80,6 @@ set_source_files_properties(${VK_RENDERER_SOURCES} PROPERTIES
 set_source_files_properties("libs/video/vk/vk_device.cpp" PROPERTIES COMPILE_OPTIONS "-Wno-nullability-completeness;-Wno-missing-field-initializers;-Wno-unused-variable")
 target_link_libraries(ps3recomp_runtime PRIVATE SDL3::SDL3 Vulkan::Headers volk::volk GPUOpen::VulkanMemoryAllocator)
 
-option(PS3RECOMP_PAD_SDL "Windows: SDL3 controller backend (native DualSense/DualShock over USB and Bluetooth) instead of XInput" OFF)
 if(WIN32)
     target_link_libraries(ps3recomp_runtime PRIVATE
         ws2_32
@@ -88,9 +87,6 @@ if(WIN32)
         synchronization
         dxgi
     )
-    if(PS3RECOMP_PAD_SDL)
-        target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_PAD_USE_SDL)
-    endif()
 else()
     find_package(Threads REQUIRED)
     target_link_libraries(ps3recomp_runtime PRIVATE Threads::Threads)

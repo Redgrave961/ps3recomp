@@ -7,8 +7,8 @@
 
 #define PAD_MOUSE_BUTTONS 32
 #define PAD_KEYS 512
-#define PAD_INPUTS (PAD_KEYS + PAD_MOUSE_BUTTONS + 2)
-#define PAD_TAP_WORDS ((PAD_KEYS + PAD_MOUSE_BUTTONS + 63) / 64)
+#define PAD_EVENT_INPUTS (PAD_KEYS + PAD_MOUSE_BUTTONS)
+#define PAD_INPUTS (PAD_EVENT_INPUTS + 2)
 #define PAD_WHEEL_PRESS_MS 50
 #define PAD_WHEEL_PERIOD_MS 90
 #define PAD_MOUSE_TRAVEL 8.0f
@@ -91,18 +91,26 @@ static uint8_t s_press_in_menu[PAD_INPUTS];
 static uint32_t s_seen[PAD_INPUTS];
 static uint32_t s_polls;
 static int (*s_route_probe)(void);
-static uint64_t s_taps[PAD_TAP_WORDS];
+static ps3_lock s_input_lock;
+static pad_toggles s_input[PAD_EVENT_INPUTS];
 
 static bool SDLCALL pad_kbm_event(void* userdata, SDL_Event* e)
 {
     (void)userdata;
-    int index = -1;
-    if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode < PAD_KEYS)
+    int index = -1, down = 0;
+    if ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) && e->key.scancode < PAD_KEYS) {
         index = (int)e->key.scancode;
-    else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button >= 1 && e->button.button <= PAD_MOUSE_BUTTONS)
+        down = e->key.down;
+    } else if ((e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+               e->button.button >= 1 && e->button.button <= PAD_MOUSE_BUTTONS) {
         index = PAD_KEYS + e->button.button - 1;
-    if (index >= 0)
-        __atomic_fetch_or(&s_taps[index >> 6], 1ull << (index & 63), __ATOMIC_RELAXED);
+        down = e->button.down;
+    }
+    if (index >= 0) {
+        ps3_lock_acquire(&s_input_lock);
+        pad_toggles_set(&s_input[index], down, e->common.timestamp);
+        ps3_lock_release(&s_input_lock);
+    }
     return true;
 }
 
@@ -111,9 +119,20 @@ void pad_kbm_init(void)
     SDL_AddEventWatch(pad_kbm_event, NULL);
 }
 
-static int pad_tapped(const uint64_t* taps, int index)
+static void pad_inputs_take(int focused, uint8_t* shown)
 {
-    return (int)(taps[index >> 6] >> (index & 63)) & 1;
+    static int was_focused = 1;
+    const int gained = focused && !was_focused;
+    was_focused = focused;
+    const uint64_t now = SDL_GetTicksNS();
+    int numkeys = 0;
+    const bool* keys = gained ? SDL_GetKeyboardState(&numkeys) : NULL;
+    const SDL_MouseButtonFlags mouse = gained ? SDL_GetMouseState(NULL, NULL) : 0;
+    ps3_lock_acquire(&s_input_lock);
+    for (int i = 0; gained && i < PAD_EVENT_INPUTS; i++)
+        pad_toggles_set(&s_input[i], i < PAD_KEYS ? i < numkeys && keys[i] : (mouse & SDL_BUTTON_MASK(i - PAD_KEYS + 1)) != 0, now);
+    for (int i = 0; i < PAD_EVENT_INPUTS; i++) shown[i] = (uint8_t)pad_toggles_take(&s_input[i], now);
+    ps3_lock_release(&s_input_lock);
 }
 
 int pad_kbm_last(void)
@@ -300,12 +319,12 @@ int pad_last_swap(int* input)
     return action;
 }
 
-static int pad_first_down(const bool* keys, int numkeys, uint32_t mouse, const uint64_t* taps)
+static int pad_first_down(const uint8_t* shown)
 {
     for (int k = 1; k < PAD_KEYS; k++)
-        if ((k < numkeys && keys[k]) || pad_tapped(taps, k)) return k;
+        if (shown[k]) return k;
     for (int b = 1; b <= PAD_MOUSE_BUTTONS; b++)
-        if ((mouse & SDL_BUTTON_MASK(b)) || pad_tapped(taps, PAD_KEYS + b - 1)) return PAD_INPUT_MOUSE(b);
+        if (shown[PAD_KEYS + b - 1]) return PAD_INPUT_MOUSE(b);
     return PAD_INPUT_NONE;
 }
 
@@ -340,16 +359,14 @@ static int pad_menu_bound(int input)
     return 0;
 }
 
-static int pad_input_layer(int input, const bool* keys, int numkeys, uint32_t mouse, const uint64_t* taps, const int wheel[2], int menu)
+static int pad_input_layer(int input, const uint8_t* shown, const int wheel[2], int menu)
 {
     if (input == PAD_INPUT_NONE) return 0;
-    const int index = input >= PAD_INPUT_WHEEL_UP ? PAD_KEYS + PAD_MOUSE_BUTTONS + input - PAD_INPUT_WHEEL_UP
+    const int index = input >= PAD_INPUT_WHEEL_UP ? PAD_EVENT_INPUTS + input - PAD_INPUT_WHEEL_UP
                     : input > PAD_INPUT_MOUSE(0) ? PAD_KEYS + input - PAD_INPUT_MOUSE(1) : input;
     if (s_seen[index] != s_polls) {
         s_seen[index] = s_polls;
-        const int down = input >= PAD_INPUT_WHEEL_UP ? wheel[input - PAD_INPUT_WHEEL_UP]
-                       : input > PAD_INPUT_MOUSE(0) ? (mouse & SDL_BUTTON_MASK(input - PAD_INPUT_MOUSE(0))) != 0 || pad_tapped(taps, index)
-                       : (input < numkeys && keys[input]) || pad_tapped(taps, index);
+        const int down = index >= PAD_EVENT_INPUTS ? wheel[index - PAD_EVENT_INPUTS] : shown[index];
         if (down && !s_down[index]) {
             s_menu_press[index] = menu && pad_menu_bound(input);
             s_press_in_menu[index] = menu != 0;
@@ -368,13 +385,13 @@ void pad_kbm_poll(int focused, pad_kbm_state* out)
 {
     int notches;
     float travel;
-    const uint32_t mouse = rsx_vk_mouse_input(&notches, &travel);
+    rsx_vk_mouse_input(&notches, &travel);
     out->buttons = 0;
     out->lx = out->ly = out->rx = out->ry = 128;
     static float vx, vy;
     static uint64_t last, moved;
-    uint64_t taps[PAD_TAP_WORDS];
-    for (int w = 0; w < PAD_TAP_WORDS; w++) taps[w] = __atomic_exchange_n(&s_taps[w], 0, __ATOMIC_RELAXED);
+    uint8_t shown[PAD_EVENT_INPUTS];
+    pad_inputs_take(focused, shown);
     if (!focused) {
         float dx, dy;
         rsx_vk_mouse_motion(&dx, &dy);
@@ -385,9 +402,7 @@ void pad_kbm_poll(int focused, pad_kbm_state* out)
     s_travel = __atomic_load_n(&s_kbm_last, __ATOMIC_RELAXED) ? 0.f : s_travel + travel;
     if (s_travel > PAD_MOUSE_TRAVEL) __atomic_store_n(&s_kbm_last, 1, __ATOMIC_RELAXED);
     s_wheel[notches < 0].pending += notches < 0 ? -notches : notches;
-    int numkeys = 0;
-    const bool* keys = SDL_GetKeyboardState(&numkeys);
-    const int pressed = pad_first_down(keys, numkeys, mouse, taps);
+    const int pressed = pad_first_down(shown);
     const int capture = __atomic_load_n(&s_capture, __ATOMIC_ACQUIRE);
     if (capture >= 0 || s_hold) {
         const int wheel = s_wheel[0].pending ? PAD_INPUT_WHEEL_UP : s_wheel[1].pending ? PAD_INPUT_WHEEL_DOWN : PAD_INPUT_NONE;
@@ -409,7 +424,7 @@ void pad_kbm_poll(int focused, pad_kbm_state* out)
     s_polls++;
     for (int a = 0; a < PAD_ACTION_COUNT; a++)
         for (int s = 0; s < PAD_BINDING_SLOTS; s++) {
-            const int layer = pad_input_layer(__atomic_load_n(&s_bind[a][s], __ATOMIC_RELAXED), keys, numkeys, mouse, taps, wheel, menu);
+            const int layer = pad_input_layer(__atomic_load_n(&s_bind[a][s], __ATOMIC_RELAXED), shown, wheel, menu);
             down[a] |= pad_menu_layer(a) ? layer == 2 : layer == 1 || layer == 3;
             game[a] |= layer == 1;
         }

@@ -35,7 +35,7 @@ functions an import reaches or the runtime calls directly.
 | cellMsgDialog, cellOskDialog | Dialogs answered without UI |
 | cellUserInfo | Default user |
 | cellRtc | Host time as PS3 ticks and date/time |
-| cellPad, cellKb, cellMouse | XInput or SDL3 pads, keyboard, mouse |
+| cellPad, cellKb, cellMouse | SDL3 pads, keyboard, mouse |
 | cellAudio, cellAvconfExt | WASAPI / SDL3 output, audio-out configuration and gamma |
 | cellGcmSys, cellVideoOut | Command buffer, IO mapping, tiles and zcull, flip and vblank handlers; video-out configuration |
 | cellPngDec | stb_image decode |
