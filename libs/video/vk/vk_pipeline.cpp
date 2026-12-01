@@ -1,4 +1,5 @@
 #include "vk_pipeline.h"
+#include "vk_formats.h"
 #include "vk_shaders.h"
 #include "ps3emu/thread_name.h"
 
@@ -21,7 +22,7 @@ namespace {
 
 thread_local bool g_replay = false;
 thread_local unsigned t_compiling = 0;
-std::string g_cache_files[2];
+std::string g_db_file;
 std::atomic<bool> g_dropped{ false };
 
 constexpr unsigned k_urgent_workers = 2;
@@ -33,22 +34,9 @@ struct db_header {
     char magic[8];
     uint64_t features;
     uint32_t version;
-    uint32_t vendor;
-    uint32_t device;
-    uint32_t driver_version;
-    uint32_t driver_id;
-    uint32_t api_version;
-    uint8_t cache_uuid[VK_UUID_SIZE];
+    uint8_t reserved[36];
 };
 static_assert(sizeof(db_header) == 56);
-
-bool format_has(VkPhysicalDevice gpu, VkFormat f, VkFormatFeatureFlags need)
-{
-    if (f == VK_FORMAT_UNDEFINED) return true;
-    VkFormatProperties fp{};
-    vkGetPhysicalDeviceFormatProperties(gpu, f, &fp);
-    return (fp.optimalTilingFeatures & need) == need;
-}
 
 void lowest_priority()
 {
@@ -93,19 +81,6 @@ bool replace_file_utf8(const std::string& src, const std::string& dst)
 #endif
 }
 
-bool read_file(const std::string& path, std::vector<uint8_t>& out)
-{
-    FILE* f = open_utf8(path, "rb");
-    if (!f) return false;
-    std::fseek(f, 0, SEEK_END);
-    const long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    out.resize(n > 0 ? (size_t)n : 0u);
-    const bool ok = out.empty() || std::fread(out.data(), 1, out.size(), f) == out.size();
-    std::fclose(f);
-    return ok;
-}
-
 void truncate_utf8(const std::string& path)
 {
 #ifdef _WIN32
@@ -125,19 +100,26 @@ compile_guard::compile_guard() { t_compiling++; }
 
 compile_guard::~compile_guard() { t_compiling--; }
 
+void add_placeholder_colors(pipeline_key& k)
+{
+    uint32_t count = 1;
+    for (uint32_t i = 0; i < 4; i++)
+        if (k.color_format[i] != VK_FORMAT_UNDEFINED) count = i + 1u;
+    for (uint32_t i = 0; i < count; i++)
+        if (k.color_format[i] == VK_FORMAT_UNDEFINED) k.color_format[i] = VK_FORMAT_R8_UNORM;
+}
+
 void drop_caches_if_compiling()
 {
     if (!t_compiling) return;
     g_dropped.store(true, std::memory_order_relaxed);
-    for (const std::string& f : g_cache_files)
-        if (!f.empty()) truncate_utf8(f);
-    std::fprintf(stderr, "[vk] failed while compiling shaders: shader caches discarded, they rebuild on the next launch\n");
+    if (!g_db_file.empty()) truncate_utf8(g_db_file);
+    std::fprintf(stderr, "[vk] failed while compiling shaders: shader cache discarded, it rebuilds on the next launch\n");
 }
 
-bool pipelines::create(vk_device& d, const std::string& cache_path)
+bool pipelines::create(vk_device& d, const std::string& cache_dir)
 {
     m_d = &d;
-    m_cache_path = cache_path;
 
     std::vector<VkDescriptorSetLayoutBinding> buffers, textures;
     auto add = [](std::vector<VkDescriptorSetLayoutBinding>& b, uint32_t binding, VkDescriptorType type, VkShaderStageFlags stages) {
@@ -170,10 +152,8 @@ bool pipelines::create(vk_device& d, const std::string& cache_path)
     li.pSetLayouts = m_sets;
     VK_TRY(vkCreatePipelineLayout(d.dev, &li, nullptr, &m_layout));
 
-    const size_t slash = m_cache_path.find_last_of("/\\");
-    m_db_path = m_cache_path.substr(0, slash == std::string::npos ? 0 : slash + 1) + "vk_shaders.db";
-    g_cache_files[0] = m_cache_path;
-    g_cache_files[1] = m_db_path;
+    m_db_path = cache_dir + "/vk_shaders.db";
+    g_db_file = m_db_path;
 
     m_dynamic = {
         VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT, VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT, VK_DYNAMIC_STATE_LINE_WIDTH,
@@ -212,22 +192,7 @@ bool pipelines::create(vk_device& d, const std::string& cache_path)
         }
     }
 
-    std::vector<uint8_t> blob;
-    if (open_db()) read_file(m_cache_path, blob);
-    else truncate_utf8(m_cache_path);
-    VkPipelineCacheCreateInfo ci{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-    ci.initialDataSize = blob.size();
-    ci.pInitialData = blob.empty() ? nullptr : blob.data();
-    {
-        const compile_guard guard;
-        if (vkCreatePipelineCache(d.dev, &ci, nullptr, &m_cache) != VK_SUCCESS) {
-            ci.initialDataSize = 0;
-            ci.pInitialData = nullptr;
-            VK_TRY(vkCreatePipelineCache(d.dev, &ci, nullptr, &m_cache));
-        }
-    }
-
-    m_saved = std::chrono::steady_clock::now();
+    open_db();
 
     if (d.caps.pipeline_library) {
         VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gp{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT };
@@ -240,41 +205,7 @@ bool pipelines::create(vk_device& d, const std::string& cache_path)
         for (uint32_t c = 0; c < 3; c++)
             if (!(m_input[c] = input_library(c))) m_libraries = false;
     }
-    if (m_libraries) {
-        const VkFormat colors[] = { VK_FORMAT_UNDEFINED, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
-                                    VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R32_SFLOAT,
-                                    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8_UNORM };
-        const VkFormat depths[] = { VK_FORMAT_UNDEFINED, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT };
-        for (VkFormat cf : colors) {
-            if (!format_has(d.gpu, cf, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) continue;
-            for (VkFormat df : depths) {
-                if (cf == VK_FORMAT_UNDEFINED && df == VK_FORMAT_UNDEFINED) continue;
-                if (!format_has(d.gpu, df, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) continue;
-                pipeline_key ok{};
-                ok.color_format[0] = cf;
-                ok.depth_format = df;
-                output_library(ok);
-            }
-        }
-        const VkFormat mrts[][4] = {
-            { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED },
-            { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED },
-            { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED },
-            { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED },
-        };
-        for (const auto& m : mrts) {
-            bool all_ok = true;
-            for (VkFormat cf : m) all_ok = all_ok && format_has(d.gpu, cf, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
-            if (!all_ok) continue;
-            for (VkFormat df : depths) {
-                if (!format_has(d.gpu, df, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) continue;
-                pipeline_key ok{};
-                for (uint32_t i = 0; i < 4; i++) ok.color_format[i] = m[i];
-                ok.depth_format = df;
-                output_library(ok);
-            }
-        }
-    }
+    if (m_libraries) build_output_libraries();
 
     const unsigned n = std::max(k_urgent_workers + 1u, std::thread::hardware_concurrency());
     m_background_limit = d.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2u : n - k_urgent_workers;
@@ -309,7 +240,6 @@ void pipelines::worker(bool urgent_only)
             (urgent ? m_urgent_busy : m_background_running)++;
         }
         task();
-        if (!urgent_only) save_cache_periodic();
         {
             std::lock_guard<std::mutex> hold(m_work_lock);
             (urgent ? m_urgent_busy : m_background_running)--;
@@ -328,60 +258,6 @@ void pipelines::work(std::function<void()> task, bool urgent)
     }
     if (urgent) m_urgent_cv.notify_one();
     if (!urgent || overflow) m_work_cv.notify_one();
-}
-
-void pipelines::save_cache_periodic()
-{
-    if (!m_cache_dirty.load(std::memory_order_relaxed)) return;
-    {
-        std::unique_lock<std::mutex> hold(m_save_lock, std::try_to_lock);
-        if (!hold.owns_lock() || std::chrono::steady_clock::now() - m_saved < std::chrono::seconds(30)) return;
-    }
-    save_cache(false);
-}
-
-void pipelines::save_cache(bool wait)
-{
-    if (g_dropped.load(std::memory_order_relaxed)) return;
-    std::lock_guard<std::mutex> hold(m_save_lock);
-    if (m_db) {
-        std::lock_guard<std::mutex> db_hold(m_db_lock);
-        std::fflush(m_db);
-    }
-    if (!m_cache_dirty.exchange(false, std::memory_order_relaxed)) return;
-    m_saved = std::chrono::steady_clock::now();
-    std::vector<uint8_t> blob;
-    VkResult res = VK_INCOMPLETE;
-    {
-        std::unique_lock<std::shared_mutex> use(m_d->pipeline_cache_use, std::defer_lock);
-        if (wait) use.lock();
-        else if (!use.try_lock()) res = VK_NOT_READY;
-        for (int tries = 0; tries < 4 && res == VK_INCOMPLETE; tries++) {
-            size_t n = 0;
-            if (vkGetPipelineCacheData(m_d->dev, m_cache, &n, nullptr) != VK_SUCCESS || !n) {
-                res = VK_ERROR_UNKNOWN;
-                break;
-            }
-            blob.resize(n);
-            res = vkGetPipelineCacheData(m_d->dev, m_cache, &n, blob.data());
-            if (res == VK_SUCCESS) blob.resize(n);
-        }
-    }
-    if (res != VK_SUCCESS || blob.empty()) {
-        m_cache_dirty.store(true, std::memory_order_relaxed);
-        return;
-    }
-    const std::string tmp = m_cache_path + ".tmp";
-    FILE* f = open_utf8(tmp, "wb");
-    if (!f) {
-        m_cache_dirty.store(true, std::memory_order_relaxed);
-        return;
-    }
-    const bool ok = std::fwrite(blob.data(), 1, blob.size(), f) == blob.size();
-    std::fclose(f);
-    if (!ok || !replace_file_utf8(tmp, m_cache_path)) {
-        m_cache_dirty.store(true, std::memory_order_relaxed);
-    }
 }
 
 pipeline_key pipelines::normalize(const pipeline_key& key) const{
@@ -411,7 +287,7 @@ pipeline_key pipelines::normalize(const pipeline_key& key) const{
     return k;
 }
 
-bool pipelines::open_db()
+void pipelines::open_db()
 {
     db_header want{};
     std::memcpy(want.magic, k_db_magic, sizeof want.magic);
@@ -421,30 +297,23 @@ bool pipelines::open_db()
                                   RSX_SPV_VP_SLOTS };
     want.features = shader_cache::hash(features, sizeof features, k_db_version);
     want.version = k_db_version;
-    want.vendor = m_d->props.vendorID;
-    want.device = m_d->props.deviceID;
-    want.driver_version = m_d->props.driverVersion;
-    want.driver_id = (uint32_t)m_d->driver.driverID;
-    want.api_version = m_d->props.apiVersion;
-    std::memcpy(want.cache_uuid, m_d->props.pipelineCacheUUID, VK_UUID_SIZE);
     bool stale = false, kept = false;
     if (FILE* f = open_utf8(m_db_path, "rb")) {
         db_header have{};
         if (std::fread(&have, sizeof have, 1, f) == 1) {
-            kept = !std::memcmp(&have, &want, sizeof want);
+            kept = !std::memcmp(have.magic, want.magic, sizeof want.magic) && have.features == want.features && have.version == want.version;
             stale = !kept;
         }
         std::fclose(f);
     }
     if (!kept) {
-        if (stale) std::fprintf(stderr, "[vk] shader cache does not match this GPU, driver or build, rebuilding it\n");
+        if (stale) std::fprintf(stderr, "[vk] shader cache does not match this build, rebuilding it\n");
         if (FILE* f = open_utf8(m_db_path, "wb")) {
             std::fwrite(&want, sizeof want, 1, f);
             std::fclose(f);
         }
     }
     m_db = open_utf8(m_db_path, "ab+");
-    return kept;
 }
 
 bool pipelines::usable(const pipeline_key& k) const
@@ -471,6 +340,7 @@ void pipelines::record(char type, const void* a, size_t an, const void* b, size_
     std::fwrite(sizes, sizeof sizes, 1, m_db);
     std::fwrite(a, 1, an, m_db);
     if (bn) std::fwrite(b, 1, bn, m_db);
+    std::fflush(m_db);
 }
 
 void pipelines::record_vertex(const uint32_t* program, const rsx_spv_vp_key& key)
@@ -639,21 +509,16 @@ void pipelines::fill_output(const pipeline_key& k, VkPipelineColorBlendStateCrea
     ri.stencilAttachmentFormat = (depth == VK_FORMAT_D32_SFLOAT_S8_UINT || depth == VK_FORMAT_D24_UNORM_S8_UINT) ? depth : VK_FORMAT_UNDEFINED;
 }
 
-VkPipeline pipelines::create_pipeline(VkGraphicsPipelineCreateInfo pi) const
+VkPipeline pipelines::create_pipeline(const VkGraphicsPipelineCreateInfo& pi) const
 {
-    VkPipelineCreationFeedback feedback{};
-    const VkPipelineCreationFeedbackCreateInfo fi{ VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO, pi.pNext, &feedback, 0, nullptr };
-    pi.pNext = &fi;
     VkPipeline p = VK_NULL_HANDLE;
     const compile_guard guard;
-    const VkResult r = vk_create_pipeline(*m_d, m_cache, pi, p);
+    const VkResult r = vk_create_pipeline(*m_d, pi, p);
     if (r == VK_ERROR_DEVICE_LOST) vk_fatal(*m_d, r, "vkCreateGraphicsPipelines");
     if (r != VK_SUCCESS) {
         std::fprintf(stderr, "[vk] the graphics driver could not build a pipeline (%d); its draws are skipped\n", (int)r);
         return VK_NULL_HANDLE;
     }
-    if (!(feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT))
-        m_cache_dirty.store(true, std::memory_order_relaxed);
     return p;
 }
 
@@ -755,6 +620,36 @@ VkPipeline pipelines::input_library(uint32_t topology_class)
     pi.pInputAssemblyState = &ia;
     pi.pDynamicState = &dy;
     return create_pipeline(pi);
+}
+
+void pipelines::build_output_libraries()
+{
+    const auto build = [this](pipeline_key k) {
+        if (m_d->caps.placeholder_color) add_placeholder_colors(k);
+        for (uint32_t f : k.color_format)
+            if (!format_has(m_d->gpu, (VkFormat)f, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return;
+        if (format_has(m_d->gpu, (VkFormat)k.depth_format, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) output_library(k);
+    };
+    const auto build_targets = [&](VkFormat color, VkFormat depth) {
+        for (const surface_target& t : k_surface_targets) {
+            pipeline_key k{};
+            for (uint32_t i = 0; i < 4; i++)
+                if (t.slots & (1u << i)) k.color_format[i] = color;
+            k.depth_format = depth;
+            build(k);
+        }
+    };
+    VkFormat depths[std::size(k_surface_depth_codes) + 1] = { VK_FORMAT_UNDEFINED };
+    for (size_t i = 0; i < std::size(k_surface_depth_codes); i++) depths[i + 1] = surface_depth_format(k_surface_depth_codes[i]);
+    for (VkFormat depth : depths) {
+        if (depth != VK_FORMAT_UNDEFINED) {
+            pipeline_key k{};
+            k.depth_format = depth;
+            build(k);
+        }
+        for (uint32_t gcm = 0; gcm < k_surface_color_codes; gcm++) build_targets(surface_color_format(gcm), depth);
+        if (m_d->caps.rgba16_unorm) build_targets(k_promoted_color_format, depth);
+    }
 }
 
 VkPipeline pipelines::output_library(const pipeline_key& k)

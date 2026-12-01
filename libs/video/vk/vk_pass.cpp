@@ -2,6 +2,14 @@
 
 namespace vk {
 
+bool format_has(VkPhysicalDevice gpu, VkFormat f, VkFormatFeatureFlags need)
+{
+    if (f == VK_FORMAT_UNDEFINED) return true;
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(gpu, f, &fp);
+    return (fp.optimalTilingFeatures & need) == need;
+}
+
 VkShaderModule shader_module(VkDevice dev, const uint32_t* words, size_t count)
 {
     VkShaderModuleCreateInfo ci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
@@ -48,20 +56,19 @@ bool push_layout(VkDevice dev, std::initializer_list<VkDescriptorType> bindings,
     return true;
 }
 
-bool compute_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule mod, VkPipeline& out)
+bool compute_pipeline(vk_device& d, VkPipelineLayout layout, VkShaderModule mod, VkPipeline& out)
 {
     if (!mod) return false;
     VkComputePipelineCreateInfo ci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
     ci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main" };
     ci.layout = layout;
-    const VkResult r = vk_create_pipeline(d, cache, ci, out);
+    const VkResult r = vk_create_pipeline(d, ci, out);
     vkDestroyShaderModule(d.dev, mod, nullptr);
     VK_TRY(r);
     return true;
 }
 
-VkPipeline pass_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs, VkFormat color,
-                         const pass_state& state)
+VkPipeline pass_pipeline(vk_device& d, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs, VkFormat color, const pass_state& state)
 {
     if (!vs || !fs) return VK_NULL_HANDLE;
     const VkPipelineShaderStageCreateInfo stages[2] = {
@@ -107,7 +114,7 @@ VkPipeline pass_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout l
     gi.pDynamicState = &dy;
     gi.layout = layout;
     VkPipeline pipe = VK_NULL_HANDLE;
-    return vk_create_pipeline(d, cache, gi, pipe) == VK_SUCCESS ? pipe : VK_NULL_HANDLE;
+    return vk_create_pipeline(d, gi, pipe) == VK_SUCCESS ? pipe : VK_NULL_HANDLE;
 }
 
 bool pass_image_create(vk_device& d, pass_image& img, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage,

@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -19,7 +20,7 @@ namespace vk {
 
 class trophy_toast {
 public:
-    bool create(vk_device& d, VkPipelineCache cache = VK_NULL_HANDLE);
+    bool create(vk_device& d);
 
     bool record(VkCommandBuffer cmd, VkImage target, VkImageView target_view, VkExtent2D extent, VkFormat format);
 
@@ -52,7 +53,6 @@ private:
         uint32_t age = 0;
     };
 
-    VkPipeline pipeline_for(VkFormat format);
     void render_card(const pending_item& item, uint32_t ref_h, card& out, const stbtt_fontinfo* font);
     void upload_card(VkCommandBuffer cmd);
     void retire_current();
@@ -61,15 +61,12 @@ private:
     void worker_main();
 
     vk_device* m_d = nullptr;
-    VkPipelineCache m_cache = VK_NULL_HANDLE;
     bool m_disabled = false;
 
     VkSampler m_sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_set = VK_NULL_HANDLE;
     VkPipelineLayout m_layout = VK_NULL_HANDLE;
-    VkShaderModule m_vs = VK_NULL_HANDLE;
-    VkShaderModule m_fs = VK_NULL_HANDLE;
-    std::vector<std::pair<VkFormat, VkPipeline>> m_pipes;
+    VkPipeline m_pipes[std::size(k_present_formats)]{};
 
     pass_image m_card;
     VkBuffer m_stage = VK_NULL_HANDLE;

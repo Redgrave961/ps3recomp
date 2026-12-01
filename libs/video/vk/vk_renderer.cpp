@@ -35,31 +35,14 @@ u32 color_bpp(u32 fmt)
     }
 }
 
-VkFormat color_format(u32 fmt)
-{
-    switch (fmt) {
-    case 1: case 2: return VK_FORMAT_A1R5G5B5_UNORM_PACK16;
-    case 3: return VK_FORMAT_R5G6B5_UNORM_PACK16;
-    case 9: return VK_FORMAT_R8_UNORM;
-    case 10: return VK_FORMAT_R8G8_UNORM;
-    case 11: return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case 12: return VK_FORMAT_R32G32B32A32_SFLOAT;
-    case 13: return VK_FORMAT_R32_SFLOAT;
-    case 14: case 15: case 16: return VK_FORMAT_R8G8B8A8_UNORM;
-    default: return VK_FORMAT_B8G8R8A8_UNORM;
-    }
-}
-
 u32 target_indexes(u32 target, u32 out[4])
 {
-    switch (target) {
-    case 0x01: out[0] = 0; return 1;
-    case 0x02: out[0] = 1; return 1;
-    case 0x13: out[0] = 0; out[1] = 1; return 2;
-    case 0x17: out[0] = 0; out[1] = 1; out[2] = 2; return 3;
-    case 0x1F: out[0] = 0; out[1] = 1; out[2] = 2; out[3] = 3; return 4;
-    default: return 0;
-    }
+    u32 n = 0;
+    for (const surface_target& t : k_surface_targets)
+        if (t.rsx == target)
+            for (u32 k = 0; k < 4; k++)
+                if (t.slots & (1u << k)) out[n++] = k;
+    return n;
 }
 
 bool stencil_writes(const rsx::frontend& f, bool back)
@@ -143,7 +126,7 @@ bool framebuffer::same_pass(const framebuffer& o) const
     return true;
 }
 
-bool renderer::open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, const char* cache_path)
+bool renderer::open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, const char* cache_dir)
 {
     m_d = &d;
     m_timeline = timeline;
@@ -170,11 +153,11 @@ bool renderer::open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, con
     }
     const VkDeviceSize ring_want = d.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? (128ull << 20) : (256ull << 20);
     const VkDeviceSize ring_half = std::min(ring_want, ((VkDeviceSize)d.props.limits.maxStorageBufferRange / 2u) & ~VkDeviceSize(0xFFFF));
-    if (!m_ring.create(d, ring_half, ring_half, timeline) || !m_pipelines.create(d, cache_path) || !create_buffer_set() || !create_dummies() ||
-        !m_occlusion.create(d, timeline) || !m_depth_pack.create(d, m_pipelines.cache()) || !m_downscale.create(d, m_pipelines.cache()))
+    if (!m_ring.create(d, ring_half, ring_half, timeline) || !m_pipelines.create(d, cache_dir) || !create_buffer_set() || !create_dummies() ||
+        !m_occlusion.create(d, timeline) || !m_depth_pack.create(d) || !m_downscale.create(d))
         return false;
     m_pipelines.precompile(m_shaders);
-    m_upscaler.create(d, m_pipelines.cache(), cache_path, m_submitted);
+    m_upscaler.create(d, cache_dir, m_submitted);
     return true;
 }
 
@@ -552,13 +535,12 @@ surface* renderer::surface_for(u32 ea, u32 pitch, u32 width, u32 height, u32 for
     VkFormat vf;
     VkImageAspectFlags aspect;
     if (depth) {
-        vf = format == 1 ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D32_SFLOAT_S8_UINT;
+        vf = surface_depth_format(format);
         aspect = format == 1 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     } else {
-        vf = color_format(format);
-        if (m_d && m_d->caps.rgba16_unorm && (vf == VK_FORMAT_B8G8R8A8_UNORM || vf == VK_FORMAT_R8G8B8A8_UNORM) &&
-            s->width >= 1280u && s->height >= 720u)
-            vf = VK_FORMAT_R16G16B16A16_UNORM;
+        vf = surface_color_format(format);
+        if (m_d && m_d->caps.rgba16_unorm && promotable_color_format(vf) && s->width >= 1280u && s->height >= 720u)
+            vf = k_promoted_color_format;
         aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     }
     if (!create_image(s->img, vf, scale.x.edge(s->width * aa_u), scale.y.edge(s->height * aa_v), surface_usage(depth), aspect)) return nullptr;
@@ -729,7 +711,7 @@ bool renderer::load_surface(surface& s)
         }
         image native{};
         image* target = &s.img;
-        const VkFormat native_fmt = color_format(s.gcm_format);
+        const VkFormat native_fmt = surface_color_format(s.gcm_format);
         if (!s.scale.unit() || s.img.format != native_fmt) {
             if (!create_image(native, native_fmt, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
                 return false;
@@ -809,7 +791,7 @@ void renderer::download_surfaces()
         const u32 w = s->width * s->aa_u, h = s->height * s->aa_v;
         image* source = s->scale.unit() ? &s->img : native_image(*s, s->img);
         image conv{};
-        const VkFormat native_fmt = color_format(s->gcm_format);
+        const VkFormat native_fmt = surface_color_format(s->gcm_format);
         if (source && source->format != native_fmt) {
             if (create_image(conv, native_fmt, w, h, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
                 scale_blit(c, *source, conv, VK_FILTER_NEAREST);
@@ -1542,11 +1524,11 @@ bool renderer::blit(const rsx_blit& b)
         if (!scaled_edge(sf[i], (i & 1) ? src->scale.y : src->scale.x, so[i])) return false;
     const u32 dst_bytes = b.dst_pitch * (b.dst_y + b.dst_h);
     if (ranges_overlap(src->ea, src->bytes(), b.dst_ea, dst_bytes)) return false;
-    const VkFormat native = color_format(src->gcm_format);
+    const VkFormat native = surface_color_format(src->gcm_format);
     if (!blittable(src->img.format, native, b.bilinear)) return false;
     u32 dx = 0, dy = 0;
     surface* dst = surface_at(b.dst_ea, b.dst_pitch, b.bpp, dx, dy);
-    if (dst && (dx + b.dst_x + b.dst_w > dst->width || dy + b.dst_y + b.dst_h > dst->height || color_format(dst->gcm_format) != native ||
+    if (dst && (dx + b.dst_x + b.dst_w > dst->width || dy + b.dst_y + b.dst_h > dst->height || surface_color_format(dst->gcm_format) != native ||
                 !blittable(src->img.format, dst->img.format, b.bilinear)))
         return false;
     const bool created = !dst;

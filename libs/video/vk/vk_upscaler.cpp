@@ -173,8 +173,8 @@ struct ngx_paths {
     const wchar_t* list[2];
     NVSDK_NGX_FeatureCommonInfo common{};
 
-    explicit ngx_paths(const std::string& cache_path)
-        : data_dir(fs::path(reinterpret_cast<const char8_t*>(cache_path.c_str())).parent_path().wstring()),
+    explicit ngx_paths(const std::string& cache_dir)
+        : data_dir(fs::path(reinterpret_cast<const char8_t*>(cache_dir.c_str())).wstring()),
           dirs{ upscaler_dir().wstring(), exe_dir().wstring() }, list{ dirs[0].c_str(), dirs[1].c_str() }
     {
         common.PathListInfo.Path = list;
@@ -191,7 +191,6 @@ struct ffx_api {
 };
 
 ffx_api g_ffx_api[std::size(k_ffx_modules)];
-vk_device* g_ffx_device = nullptr;
 
 const ffx_api& ffx_of(const upscaler::fsr_provider& p) { return g_ffx_api[p.api]; }
 std::atomic<bool> g_ffx_pipeline_failed{ false };
@@ -199,7 +198,6 @@ std::atomic<bool> g_ffx_pipeline_failed{ false };
 VKAPI_ATTR VkResult VKAPI_CALL ffx_create_compute_pipelines(VkDevice dev, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* infos,
                                                             const VkAllocationCallbacks* alloc, VkPipeline* out)
 {
-    const std::shared_lock<std::shared_mutex> use(g_ffx_device->pipeline_cache_use);
     const VkResult r = vk_pipelines_valid(dev, vkCreateComputePipelines(dev, cache, count, infos, alloc, out), count, out, alloc);
     if (r != VK_SUCCESS) {
         g_ffx_pipeline_failed.store(true, std::memory_order_relaxed);
@@ -342,7 +340,7 @@ ffxReturnCode_t ffx_upscale(const ffx_api& api, void* context, VkCommandBuffer c
 
 }
 
-std::vector<std::string> ngx_vulkan_extensions(VkInstance instance, VkPhysicalDevice gpu, const std::string& cache_path)
+std::vector<std::string> ngx_vulkan_extensions(VkInstance instance, VkPhysicalDevice gpu, const std::string& cache_dir)
 {
     if (gpu) {
         VkPhysicalDeviceProperties props;
@@ -351,7 +349,7 @@ std::vector<std::string> ngx_vulkan_extensions(VkInstance instance, VkPhysicalDe
     }
     void* core = ngx_core();
     if (!core) return {};
-    const ngx_paths paths(cache_path);
+    const ngx_paths paths(cache_dir);
     NVSDK_NGX_FeatureDiscoveryInfo info{};
     info.SDKVersion = NVSDK_NGX_Version_API;
     info.FeatureID = NVSDK_NGX_Feature_SuperSampling;
@@ -406,15 +404,15 @@ void upscaler::collect(uint64_t reached)
     });
 }
 
-bool upscaler::init_mv_pipeline(VkPipelineCache cache)
+bool upscaler::init_mv_pipeline()
 {
     m_sampler = make_sampler(m_d->dev, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     const VkDescriptorType sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     return m_sampler &&
            push_layout(m_d->dev, { sampled, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sampled }, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_COMPUTE_BIT,
                        96, m_mv_set, m_mv_layout) &&
-           compute_pipeline(*m_d, cache, m_mv_layout, rsx_spv_motion_vectors, m_mv_pipe) &&
-           compute_pipeline(*m_d, cache, m_mv_layout, rsx_spv_upscale_alpha, m_alpha_pipe);
+           compute_pipeline(*m_d, m_mv_layout, rsx_spv_motion_vectors, m_mv_pipe) &&
+           compute_pipeline(*m_d, m_mv_layout, rsx_spv_upscale_alpha, m_alpha_pipe);
 }
 
 bool upscaler::ensure_image(work_image& img, VkFormat format, uint32_t width, uint32_t height)
@@ -440,7 +438,6 @@ void upscaler::destroy_image(work_image& img)
 
 bool upscaler::init_ffx()
 {
-    g_ffx_device = m_d;
     VkDeviceContext dev_ctx{ m_d->dev, m_d->gpu, ffx_device_proc };
     for (size_t i = 0; i < std::size(k_ffx_modules); i++) {
         ffx_api& api = g_ffx_api[i];
@@ -642,12 +639,12 @@ bool upscaler::ensure_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t ma
     return true;
 }
 
-bool upscaler::init_ngx(const std::string& cache_path)
+bool upscaler::init_ngx(const std::string& cache_dir)
 {
     if (m_d->props.vendorID != 0x10DEu) return false;
     void* mod = ngx_core();
     if (!mod) return false;
-    const ngx_paths paths(cache_path);
+    const ngx_paths paths(cache_dir);
     if (!load(mod, "NVSDK_NGX_VULKAN_Init_ProjectID_Ext", g_ngx.init) || !load(mod, "NVSDK_NGX_VULKAN_Shutdown1", g_ngx.shutdown) ||
         !load(mod, "NVSDK_NGX_VULKAN_GetCapabilityParameters", g_ngx.get_cap_params) ||
         !load(mod, "NVSDK_NGX_VULKAN_DestroyParameters", g_ngx.destroy_params) ||
@@ -744,17 +741,17 @@ bool upscaler::ensure_ngx_feature(VkCommandBuffer cmd, const prepared& key)
     return true;
 }
 
-bool upscaler::create(vk_device& d, VkPipelineCache cache, const std::string& cache_path, const uint64_t* submitted)
+bool upscaler::create(vk_device& d, const std::string& cache_dir, const uint64_t* submitted)
 {
     m_d = &d;
     m_submitted = submitted;
     const bool fsr = init_ffx();
-    const bool dlss = init_ngx(cache_path);
+    const bool dlss = init_ngx(cache_dir);
     const fsr_provider& fsr4 = m_fsr[RSX_VK_UPSCALER_FSR4];
     const fsr_provider& fsr3 = m_fsr[RSX_VK_UPSCALER_FSR3];
     std::fprintf(stderr, "[vk] upscalers: FSR 4 %s, FSR 3 %s, DLSS %s\n", fsr4.api >= 0 ? fsr4.version : "unavailable",
                  fsr3.api >= 0 ? fsr3.version : "unavailable", dlss ? "available" : "unavailable");
-    if ((fsr || dlss) && !init_mv_pipeline(cache)) {
+    if ((fsr || dlss) && !init_mv_pipeline()) {
         destroy();
         return false;
     }

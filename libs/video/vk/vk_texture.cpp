@@ -387,7 +387,8 @@ image* renderer::native_image(surface& s, image& source)
     }
     if (s.native_version == s.version) return &low;
     const u32 sx = w ? source.width / w : 0u, sy = h ? source.height / h : 0u;
-    const bool direct_ok = sx == sy && sx >= 2u && sx <= 4u && sx * w == source.width && sy * h == source.height;
+    const bool direct_ok = sx == sy && sx >= downscale::k_min_direct_scale && sx <= downscale::k_max_direct_scale && sx * w == source.width &&
+                           sy * h == source.height;
     VkCommandBuffer c = cmd();
     end_rendering();
     if (direct_ok) {

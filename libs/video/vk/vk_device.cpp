@@ -456,16 +456,14 @@ VkResult vk_pipelines_valid(VkDevice dev, VkResult result, uint32_t count, VkPip
     return VK_ERROR_INITIALIZATION_FAILED;
 }
 
-VkResult vk_create_pipeline(vk_device& d, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& ci, VkPipeline& out)
+VkResult vk_create_pipeline(const vk_device& d, const VkGraphicsPipelineCreateInfo& ci, VkPipeline& out)
 {
-    const std::shared_lock<std::shared_mutex> use(d.pipeline_cache_use);
     out = VK_NULL_HANDLE;
-    return vk_pipelines_valid(d.dev, vkCreateGraphicsPipelines(d.dev, cache, 1, &ci, nullptr, &out), 1, &out, nullptr);
+    return vk_pipelines_valid(d.dev, vkCreateGraphicsPipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &out), 1, &out, nullptr);
 }
 
-VkResult vk_create_pipeline(vk_device& d, VkPipelineCache cache, const VkComputePipelineCreateInfo& ci, VkPipeline& out)
+VkResult vk_create_pipeline(const vk_device& d, const VkComputePipelineCreateInfo& ci, VkPipeline& out)
 {
-    const std::shared_lock<std::shared_mutex> use(d.pipeline_cache_use);
     out = VK_NULL_HANDLE;
-    return vk_pipelines_valid(d.dev, vkCreateComputePipelines(d.dev, cache, 1, &ci, nullptr, &out), 1, &out, nullptr);
+    return vk_pipelines_valid(d.dev, vkCreateComputePipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &out), 1, &out, nullptr);
 }

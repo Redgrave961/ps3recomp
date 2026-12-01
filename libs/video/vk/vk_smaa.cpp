@@ -11,7 +11,7 @@ namespace {
 
 enum class stencil_use { none, write, test };
 
-VkPipeline smaa_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs, VkFormat color,
+VkPipeline smaa_pipeline(vk_device& d, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs, VkFormat color,
                          VkFormat stencil_format = VK_FORMAT_UNDEFINED, stencil_use stencil = stencil_use::none)
 {
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
@@ -32,7 +32,7 @@ VkPipeline smaa_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout l
     pass_state state;
     state.stencil_format = stencil_format;
     state.depth_stencil = &ds;
-    return pass_pipeline(d, cache, layout, vs, fs, color, state);
+    return pass_pipeline(d, layout, vs, fs, color, state);
 }
 
 int down_mode(float rx, float ry)
@@ -56,12 +56,10 @@ bool smaa::create_downscale()
         for (int ten_bit = 0; ok && ten_bit < 2; ten_bit++) {
             const VkShaderModule fs = shader_module(m_d->dev, [&](rsx_spv_blob* b) { return rsx_spv_ssaa_fs(mode, ten_bit, b); });
             ok = fs != VK_NULL_HANDLE;
-            for (size_t f = 0; ok && f < std::size(k_down_formats); f++) {
-                VkFormatProperties fp{};
-                vkGetPhysicalDeviceFormatProperties(m_d->gpu, k_down_formats[f], &fp);
-                const bool ten = k_down_formats[f] == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || k_down_formats[f] == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
-                if (ten != (ten_bit != 0) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) continue;
-                m_pipe_down[f][mode] = smaa_pipeline(*m_d, m_cache, m_layout, vs, fs, k_down_formats[f]);
+            for (size_t f = 0; ok && f < std::size(k_present_formats); f++) {
+                const bool ten = k_present_formats[f] == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || k_present_formats[f] == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+                if (ten != (ten_bit != 0) || !format_has(m_d->gpu, k_present_formats[f], VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) continue;
+                m_pipe_down[f][mode] = smaa_pipeline(*m_d, m_layout, vs, fs, k_present_formats[f]);
                 ok = m_pipe_down[f][mode] != VK_NULL_HANDLE;
             }
             if (fs) vkDestroyShaderModule(m_d->dev, fs, nullptr);
@@ -70,10 +68,9 @@ bool smaa::create_downscale()
     return ok;
 }
 
-bool smaa::create(vk_device& d, VkPipelineCache cache)
+bool smaa::create(vk_device& d)
 {
     m_d = &d;
-    m_cache = cache;
 
     for (VkFormat f : { VK_FORMAT_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT }) {
         VkFormatProperties fp{};
@@ -98,8 +95,11 @@ bool smaa::create(vk_device& d, VkPipelineCache cache)
     m_weight_fs = shader_module(d.dev, smaa_data::k_smaa_weight_fs, std::size(smaa_data::k_smaa_weight_fs));
     m_blend_vs = shader_module(d.dev, smaa_data::k_smaa_blend_vs, std::size(smaa_data::k_smaa_blend_vs));
     m_blend_fs = shader_module(d.dev, smaa_data::k_smaa_blend_fs, std::size(smaa_data::k_smaa_blend_fs));
-    m_pipe_edge = smaa_pipeline(d, m_cache, m_layout, m_edge_vs, m_edge_fs, VK_FORMAT_R8G8_UNORM, m_stencil_format, stencil_use::write);
-    m_pipe_weight = smaa_pipeline(d, m_cache, m_layout, m_weight_vs, m_weight_fs, VK_FORMAT_R8G8B8A8_UNORM, m_stencil_format, stencil_use::test);
+    m_pipe_edge = smaa_pipeline(d, m_layout, m_edge_vs, m_edge_fs, VK_FORMAT_R8G8_UNORM, m_stencil_format, stencil_use::write);
+    m_pipe_weight = smaa_pipeline(d, m_layout, m_weight_vs, m_weight_fs, VK_FORMAT_R8G8B8A8_UNORM, m_stencil_format, stencil_use::test);
+    for (size_t i = 0; i < std::size(k_post_formats); i++)
+        if (format_has(d.gpu, k_post_formats[i], VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+            m_pipe_blend[i] = smaa_pipeline(d, m_layout, m_blend_vs, m_blend_fs, k_post_formats[i]);
     constexpr VkImageUsageFlags lut = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (!m_blend_vs || !m_blend_fs || !m_pipe_edge || !m_pipe_weight || !create_downscale() ||
         !pass_image_create(d, m_area, VK_FORMAT_R8G8_UNORM, smaa_data::k_area_width, smaa_data::k_area_height, lut) ||
@@ -178,8 +178,10 @@ void smaa::destroy()
             if (pipe) vkDestroyPipeline(m_d->dev, pipe, nullptr);
             pipe = VK_NULL_HANDLE;
         }
-    for (const auto& [format, pipe] : m_pipe_blend) vkDestroyPipeline(m_d->dev, pipe, nullptr);
-    m_pipe_blend.clear();
+    for (VkPipeline& pipe : m_pipe_blend) {
+        if (pipe) vkDestroyPipeline(m_d->dev, pipe, nullptr);
+        pipe = VK_NULL_HANDLE;
+    }
     for (VkPipeline* p : { &m_pipe_weight, &m_pipe_edge }) {
         if (*p) vkDestroyPipeline(m_d->dev, *p, nullptr);
         *p = VK_NULL_HANDLE;
@@ -195,15 +197,6 @@ void smaa::destroy()
     m_set = VK_NULL_HANDLE;
     m_sampler = VK_NULL_HANDLE;
     m_d = nullptr;
-}
-
-VkPipeline smaa::blend_pipeline(VkFormat format)
-{
-    for (const auto& [f, pipe] : m_pipe_blend)
-        if (f == format) return pipe;
-    const VkPipeline pipe = smaa_pipeline(*m_d, m_cache, m_layout, m_blend_vs, m_blend_fs, format);
-    if (pipe) m_pipe_blend.emplace_back(format, pipe);
-    return pipe;
 }
 
 bool smaa::ensure_targets(uint32_t w, uint32_t h, VkFormat out_format, bool need_out)
@@ -262,7 +255,8 @@ smaa::output smaa::record(VkCommandBuffer cmd, VkImageView src_view, VkFormat sr
 {
     const bool direct = direct_img && direct_view && !for_sample;
     if (!m_d || !m_pipe_edge || !width || !height || !src_view) return {};
-    const VkPipeline blend = blend_pipeline(src_format);
+    const int blend_index = format_index(k_post_formats, src_format);
+    const VkPipeline blend = blend_index >= 0 ? m_pipe_blend[blend_index] : VK_NULL_HANDLE;
     if (!blend || !ensure_targets(width, height, src_format, !direct)) return {};
     m_used = submit_ticket;
     upload_luts(cmd, submit_ticket);
@@ -326,8 +320,8 @@ smaa::output smaa::record(VkCommandBuffer cmd, VkImageView src_view, VkFormat sr
 bool smaa::downscale(VkCommandBuffer cmd, VkImageView src_view, uint32_t sw, uint32_t sh,
                      VkImage dst_img, VkImageView dst_view, VkFormat dst_format, VkExtent2D out)
 {
-    const auto fmt = std::find(std::begin(k_down_formats), std::end(k_down_formats), dst_format);
-    if (!m_d || fmt == std::end(k_down_formats) || !src_view || !dst_img || !dst_view || !sw || !sh || !out.width || !out.height) return false;
+    const int fmt = format_index(k_present_formats, dst_format);
+    if (!m_d || fmt < 0 || !src_view || !dst_img || !dst_view || !sw || !sh || !out.width || !out.height) return false;
 
     const float scale = std::min((float)out.width / (float)sw, (float)out.height / (float)sh);
     const uint32_t dw = std::min(out.width, (uint32_t)std::max(1, (int32_t)std::lround((float)sw * scale)));
@@ -336,7 +330,7 @@ bool smaa::downscale(VkCommandBuffer cmd, VkImageView src_view, uint32_t sw, uin
     const int32_t y0 = ((int32_t)out.height - (int32_t)dh) / 2;
     const bool letterboxed = dw != out.width || dh != out.height;
     const float params[4] = { 1.f / (float)sw, 1.f / (float)sh, (float)sw / (float)dw, (float)sh / (float)dh };
-    const VkPipeline pipe = m_pipe_down[fmt - std::begin(k_down_formats)][down_mode(params[2], params[3])];
+    const VkPipeline pipe = m_pipe_down[fmt][down_mode(params[2], params[3])];
     if (!pipe) return false;
 
     barrier(cmd, { image_barrier(dst_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

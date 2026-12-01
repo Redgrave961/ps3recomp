@@ -147,12 +147,10 @@ struct submission {
 
 class renderer final : public rsx::frontend {
 public:
-    bool open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, const char* cache_path);
+    bool open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, const char* cache_dir);
 
     void flush();
     uint64_t reached() const { return m_reached; }
-    void save_caches() { m_pipelines.save_cache(true); }
-    VkPipelineCache pipeline_cache() const { return m_pipelines.cache(); }
     void present_source(u32 ea, u32 width, u32 height, u32 pitch, image*& out, scale2d& scale, VkCommandBuffer& cmd);
     u64 content(u32 ea, u32 pitch) const;
     void read_back(u32 ea, u32 size);

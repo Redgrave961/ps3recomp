@@ -8,7 +8,9 @@ namespace vk {
 
 class downscale {
 public:
-    bool create(vk_device& d, VkPipelineCache cache = VK_NULL_HANDLE);
+    static constexpr uint32_t k_min_direct_scale = 2, k_max_direct_scale = 4;
+
+    bool create(vk_device& d);
     void record(VkCommandBuffer cmd, VkImageView src, VkImageView dst, uint32_t width, uint32_t height, uint32_t src_width,
                 uint32_t src_height) const;
     bool record_direct(VkCommandBuffer cmd, VkImageView src, VkImageView dst, VkFormat dst_format, uint32_t width, uint32_t height,
@@ -21,8 +23,6 @@ private:
         VkPipeline pipe = VK_NULL_HANDLE;
     };
 
-    vk_device* m_d = nullptr;
-    VkPipelineCache m_cache = VK_NULL_HANDLE;
     VkSampler m_sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_set = VK_NULL_HANDLE;
     VkPipelineLayout m_layout = VK_NULL_HANDLE;
@@ -31,8 +31,6 @@ private:
     VkSampler m_linear = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_gfx_set = VK_NULL_HANDLE;
     VkPipelineLayout m_gfx_layout = VK_NULL_HANDLE;
-    VkShaderModule m_vs = VK_NULL_HANDLE;
-    VkShaderModule m_fs[3]{};
     std::vector<gfx_pipe> m_gfx_pipes;
 };
 

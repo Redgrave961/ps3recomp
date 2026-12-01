@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vk_device.h"
+#include "vk_formats.h"
 #include "../rsx_spirv.h"
 
 #include <initializer_list>
@@ -41,15 +42,14 @@ template <class Build> VkShaderModule shader_module(VkDevice dev, Build&& build)
 VkSampler make_sampler(VkDevice dev, VkFilter filter, VkSamplerAddressMode address);
 bool push_layout(VkDevice dev, std::initializer_list<VkDescriptorType> bindings, VkShaderStageFlags stages, VkShaderStageFlags pc_stages,
                  uint32_t pc_size, VkDescriptorSetLayout& set, VkPipelineLayout& layout);
-bool compute_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule mod, VkPipeline& out);
+bool compute_pipeline(vk_device& d, VkPipelineLayout layout, VkShaderModule mod, VkPipeline& out);
 
-template <class Build> bool compute_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout layout, Build&& build, VkPipeline& out)
+template <class Build> bool compute_pipeline(vk_device& d, VkPipelineLayout layout, Build&& build, VkPipeline& out)
 {
-    return compute_pipeline(d, cache, layout, shader_module(d.dev, build), out);
+    return compute_pipeline(d, layout, shader_module(d.dev, build), out);
 }
 
-VkPipeline pass_pipeline(vk_device& d, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs, VkFormat color,
-                         const pass_state& state = {});
+VkPipeline pass_pipeline(vk_device& d, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs, VkFormat color, const pass_state& state = {});
 bool pass_image_create(vk_device& d, pass_image& img, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage,
                        VkImageAspectFlags view_aspect = VK_IMAGE_ASPECT_COLOR_BIT);
 void pass_image_destroy(vk_device& d, pass_image& img);

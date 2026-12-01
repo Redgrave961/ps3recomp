@@ -123,7 +123,7 @@ struct pacing {
 
 struct state {
     std::string title;
-    std::string cache_path;
+    std::string cache_dir;
     std::string icon_path;
     std::mutex lock;
     std::condition_variable cv;
@@ -405,21 +405,14 @@ void apply_display()
     SDL_SetWindowFullscreen(g.window, true);
 }
 
-bool is_present_format(VkFormat f)
-{
-    return f == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
-           f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_R8G8B8A8_UNORM;
-}
+bool is_present_format(VkFormat f) { return vk::format_index(vk::k_present_formats, f) >= 0; }
 
 bool ten_bit(VkFormat f)
 {
     return f == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
 }
 
-bool is_smaa_source_format(VkFormat f)
-{
-    return f == VK_FORMAT_R16G16B16A16_UNORM || f == VK_FORMAT_R16G16B16A16_SFLOAT || is_present_format(f);
-}
+bool is_smaa_source_format(VkFormat f) { return vk::format_index(vk::k_post_formats, f) >= 0; }
 
 bool format_supports_present(VkFormat f)
 {
@@ -438,8 +431,7 @@ VkSurfaceFormatKHR pick_format()
     vkGetPhysicalDeviceSurfaceFormatsKHR(g.d.gpu, g.surface, &n, nullptr);
     std::vector<VkSurfaceFormatKHR> list(n);
     vkGetPhysicalDeviceSurfaceFormatsKHR(g.d.gpu, g.surface, &n, list.data());
-    for (VkFormat want : { VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32,
-                           VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM }) {
+    for (VkFormat want : vk::k_present_formats) {
         if (ten_bit(want) && !format_supports_present(want)) continue;
         for (const VkSurfaceFormatKHR& f : list)
             if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return f;
@@ -670,7 +662,7 @@ bool presenter_build()
     g.r.display_scale = resolution_scale();
     g.r.resolution_scale = g.r.display_scale;
     g.r.stats.timed = stats_on();
-    if (!g.r.open(g.d, g.timeline, &g.submitted, g.cache_path.c_str())) return false;
+    if (!g.r.open(g.d, g.timeline, &g.submitted, g.cache_dir.c_str())) return false;
     {
         vk::scale2d disp, rend;
         const int mode = ready_upscale(disp, rend);
@@ -680,9 +672,9 @@ bool presenter_build()
         g.upscale_active.store(mode, std::memory_order_relaxed);
     }
     report_scale();
-    g.smaa.create(g.d, g.r.pipeline_cache());
-    g.rcas.create(g.d, g.r.pipeline_cache());
-    g.toast.create(g.d, g.r.pipeline_cache());
+    g.smaa.create(g.d);
+    g.rcas.create(g.d);
+    g.toast.create(g.d);
     return true;
 }
 
@@ -1067,14 +1059,14 @@ bool vulkan_open()
 #endif
     mark("window");
     g.d.fatal = device_failed;
-    if (!vk_instance_create(g.d, ext, (uint32_t)std::size(ext), vk::ngx_vulkan_extensions(VK_NULL_HANDLE, VK_NULL_HANDLE, g.cache_path))) return false;
+    if (!vk_instance_create(g.d, ext, (uint32_t)std::size(ext), vk::ngx_vulkan_extensions(VK_NULL_HANDLE, VK_NULL_HANDLE, g.cache_dir))) return false;
     mark("instance");
     g.surface = create_surface();
     if (!g.surface) {
         std::fprintf(stderr, "[vk] surface creation failed\n");
         return false;
     }
-    if (!vk_device_create(g.d, g.surface, [](VkPhysicalDevice gpu) { return vk::ngx_vulkan_extensions(g.d.instance, gpu, g.cache_path); })) return false;
+    if (!vk_device_create(g.d, g.surface, [](VkPhysicalDevice gpu) { return vk::ngx_vulkan_extensions(g.d.instance, gpu, g.cache_dir); })) return false;
     mark("device");
     if (!presenter_build()) return false;
     mark("renderer");
@@ -1634,19 +1626,16 @@ int vk_present(void*, u32, const rsx_display_buffer* db)
 
 }
 
-extern "C" const rsx_renderer* rsx_vk_renderer(const char* title, const char* cache_path, const char* icon_path)
+extern "C" const rsx_renderer* rsx_vk_renderer(const char* title, const char* cache_dir, const char* icon_path)
 {
     static const rsx_renderer renderer = {
         nullptr, vk_open, vk_methods, vk_flush, vk_sync, vk_reset, vk_report, vk_defer, vk_present, vk_read_back, vk_settle, vk_wrote, vk_blit, vk_vblank,
     };
     static std::once_flag started;
-    std::call_once(started, [title, cache_path, icon_path] {
+    std::call_once(started, [title, cache_dir, icon_path] {
         g.title = title && *title ? title : "ps3recomp";
-        g.cache_path = cache_path ? cache_path : "";
+        g.cache_dir = cache_dir ? cache_dir : "";
         g.icon_path = icon_path ? icon_path : "";
-        ps3_process_at_exit([] {
-            if (g.failure.load() == VK_SUCCESS) g.r.save_caches();
-        });
         std::thread(window_main).detach();
     });
     return &renderer;

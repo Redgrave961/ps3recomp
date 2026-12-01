@@ -241,10 +241,9 @@ void blit_icon_rounded(std::vector<uint8_t>& buf, int bw, int bh, const uint8_t*
 
 }
 
-bool trophy_toast::create(vk_device& d, VkPipelineCache cache)
+bool trophy_toast::create(vk_device& d)
 {
     m_d = &d;
-    m_cache = cache;
     const char* env = std::getenv("PS3_TROPHY_POPUP");
     if (env && env[0] == '0') {
         m_disabled = true;
@@ -260,9 +259,26 @@ bool trophy_toast::create(vk_device& d, VkPipelineCache cache)
         !push_layout(d.dev, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER }, VK_SHADER_STAGE_FRAGMENT_BIT,
                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 20, m_set, m_layout))
         return false;
-    m_vs = shader_module(d.dev, rsx_spv_overlay_vs);
-    m_fs = shader_module(d.dev, rsx_spv_overlay_fs);
-    if (!m_vs || !m_fs) return false;
+    const VkShaderModule vs = shader_module(d.dev, rsx_spv_overlay_vs);
+    const VkShaderModule fs = shader_module(d.dev, rsx_spv_overlay_fs);
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.blendEnable = VK_TRUE;
+    ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.colorBlendOp = VK_BLEND_OP_ADD;
+    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.alphaBlendOp = VK_BLEND_OP_ADD;
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    pass_state state;
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    state.blend = &ba;
+    for (size_t i = 0; i < std::size(k_present_formats); i++)
+        if (format_has(d.gpu, k_present_formats[i], VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
+            m_pipes[i] = pass_pipeline(d, m_layout, vs, fs, k_present_formats[i], state);
+    if (vs) vkDestroyShaderModule(d.dev, vs, nullptr);
+    if (fs) vkDestroyShaderModule(d.dev, fs, nullptr);
+    if (!vs || !fs) return false;
     std::thread([this] { worker_main(); }).detach();
     return true;
 }
@@ -293,27 +309,6 @@ void trophy_toast::worker_main()
         std::lock_guard<std::mutex> hold(m_work_lock);
         m_done = std::move(c);
     }
-}
-
-VkPipeline trophy_toast::pipeline_for(VkFormat format)
-{
-    for (const auto& [f, pipe] : m_pipes)
-        if (f == format) return pipe;
-    VkPipelineColorBlendAttachmentState ba{};
-    ba.blendEnable = VK_TRUE;
-    ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-    ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    ba.colorBlendOp = VK_BLEND_OP_ADD;
-    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    pass_state state;
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-    state.blend = &ba;
-    const VkPipeline pipe = pass_pipeline(*m_d, m_cache, m_layout, m_vs, m_fs, format, state);
-    if (pipe) m_pipes.emplace_back(format, pipe);
-    return pipe;
 }
 
 void trophy_toast::render_card(const pending_item& item, uint32_t ref_h, card& out, const stbtt_fontinfo* font)
@@ -580,7 +575,8 @@ bool trophy_toast::record(VkCommandBuffer cmd, VkImage target, VkImageView targe
     if (!m_active) return false;
 
     if (m_needs_upload) upload_card(cmd);
-    const VkPipeline pipe = m_card.view ? pipeline_for(format) : VK_NULL_HANDLE;
+    const int index = format_index(k_present_formats, format);
+    const VkPipeline pipe = m_card.view && index >= 0 ? m_pipes[index] : VK_NULL_HANDLE;
     if (!pipe) return false;
 
     const uint64_t t = toast_now_ns() - m_start_ns;

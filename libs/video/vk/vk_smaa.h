@@ -15,7 +15,7 @@ public:
         VkImageView view = VK_NULL_HANDLE;
     };
 
-    bool create(vk_device& d, VkPipelineCache cache = VK_NULL_HANDLE);
+    bool create(vk_device& d);
     void destroy();
     void release_targets();
     void collect(uint64_t reached);
@@ -30,15 +30,10 @@ public:
 private:
     void retire(pass_image& t);
     bool ensure_targets(uint32_t w, uint32_t h, VkFormat out_format, bool need_out);
-    VkPipeline blend_pipeline(VkFormat format);
     void upload_luts(VkCommandBuffer cmd, uint64_t submit_ticket);
     bool create_downscale();
 
-    static constexpr VkFormat k_down_formats[] = { VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_FORMAT_B8G8R8A8_UNORM,
-                                                   VK_FORMAT_R8G8B8A8_UNORM };
-
     vk_device* m_d = nullptr;
-    VkPipelineCache m_cache = VK_NULL_HANDLE;
     VkSampler m_sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_set = VK_NULL_HANDLE;
     VkPipelineLayout m_layout = VK_NULL_HANDLE;
@@ -50,8 +45,8 @@ private:
     VkShaderModule m_blend_fs = VK_NULL_HANDLE;
     VkPipeline m_pipe_edge = VK_NULL_HANDLE;
     VkPipeline m_pipe_weight = VK_NULL_HANDLE;
-    std::vector<std::pair<VkFormat, VkPipeline>> m_pipe_blend;
-    VkPipeline m_pipe_down[std::size(k_down_formats)][RSX_SPV_SSAA_MITCHELL8 + 1] = {};
+    VkPipeline m_pipe_blend[std::size(k_post_formats)] = {};
+    VkPipeline m_pipe_down[std::size(k_present_formats)][RSX_SPV_SSAA_MITCHELL8 + 1] = {};
 
     VkFormat m_stencil_format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags m_stencil_aspect = VK_IMAGE_ASPECT_STENCIL_BIT;

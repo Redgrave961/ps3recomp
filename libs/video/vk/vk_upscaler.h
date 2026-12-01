@@ -23,7 +23,7 @@ struct upscale_image {
     uint32_t height;
 };
 
-std::vector<std::string> ngx_vulkan_extensions(VkInstance instance, VkPhysicalDevice gpu, const std::string& cache_path);
+std::vector<std::string> ngx_vulkan_extensions(VkInstance instance, VkPhysicalDevice gpu, const std::string& cache_dir);
 
 class upscaler {
 public:
@@ -32,7 +32,7 @@ public:
         char version[32] = "";
     };
 
-    bool create(vk_device& d, VkPipelineCache cache, const std::string& cache_path, const uint64_t* submitted);
+    bool create(vk_device& d, const std::string& cache_dir, const uint64_t* submitted);
     void destroy();
     void collect(uint64_t reached);
     void release_unused(int mode);
@@ -57,7 +57,7 @@ private:
 
     void retire(std::function<void()> release);
     void retire_async(std::function<void()> release);
-    bool init_mv_pipeline(VkPipelineCache cache);
+    bool init_mv_pipeline();
     struct work_image : pass_image {
         VkFormat format = VK_FORMAT_UNDEFINED;
         uint32_t w = 0, h = 0;
@@ -72,7 +72,7 @@ private:
     bool ensure_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t max_h);
     bool ffx_live(rsx_vk_upscaler u, uint32_t display_w, uint32_t display_h) const;
     void destroy_prepared();
-    bool init_ngx(const std::string& cache_path);
+    bool init_ngx(const std::string& cache_dir);
     void release_upscaler(rsx_vk_upscaler u);
     void release_ffx(rsx_vk_upscaler u);
     void release_ngx();

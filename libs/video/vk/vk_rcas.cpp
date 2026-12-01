@@ -5,27 +5,22 @@
 
 namespace vk {
 
-bool rcas::create(vk_device& d, VkPipelineCache cache)
+bool rcas::create(vk_device& d)
 {
     m_d = &d;
-    m_cache = cache;
     m_sampler = make_sampler(d.dev, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT);
     if (!m_sampler ||
         !push_layout(d.dev, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER }, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, 12, m_set,
                      m_layout))
         return false;
-    m_vs = shader_module(d.dev, rsx_spv_box_down_vs);
-    m_fs = shader_module(d.dev, rsx_spv_rcas_fs);
-    return m_vs && m_fs;
-}
-
-VkPipeline rcas::pipeline_for(VkFormat format)
-{
-    for (const auto& [f, pipe] : m_pipes)
-        if (f == format) return pipe;
-    const VkPipeline pipe = pass_pipeline(*m_d, m_cache, m_layout, m_vs, m_fs, format);
-    if (pipe) m_pipes.emplace_back(format, pipe);
-    return pipe;
+    const VkShaderModule vs = shader_module(d.dev, rsx_spv_box_down_vs);
+    const VkShaderModule fs = shader_module(d.dev, rsx_spv_rcas_fs);
+    for (size_t i = 0; i < std::size(k_post_formats); i++)
+        if (format_has(d.gpu, k_post_formats[i], VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+            m_pipes[i] = pass_pipeline(d, m_layout, vs, fs, k_post_formats[i]);
+    if (vs) vkDestroyShaderModule(d.dev, vs, nullptr);
+    if (fs) vkDestroyShaderModule(d.dev, fs, nullptr);
+    return vs && fs;
 }
 
 void rcas::release_target()
@@ -62,8 +57,9 @@ smaa::output rcas::record(VkCommandBuffer cmd, VkImageView src_view, VkFormat fo
 {
     const bool direct = direct_img && direct_view && !for_sample;
     if (!m_d || !src_view || !width || !height) return {};
-    const VkPipeline pipe = pipeline_for(format);
-    if (!pipe || (!direct && !ensure_target(format, width, height))) return {};
+    const int index = format_index(k_post_formats, format);
+    const VkPipeline pipe = index >= 0 ? m_pipes[index] : VK_NULL_HANDLE;
+    if (!pipe ||(!direct && !ensure_target(format, width, height))) return {};
     if (!direct) m_used = submit_ticket;
     const VkImage out_img = direct ? direct_img : m_target.image;
     const VkImageView out_view = direct ? direct_view : m_target.view;

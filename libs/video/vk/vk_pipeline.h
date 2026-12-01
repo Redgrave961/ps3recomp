@@ -5,7 +5,6 @@
 #include "../rsx_spirv.h"
 
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -55,6 +54,8 @@ struct pipeline_key {
     blend_attachment blend[4];
 };
 
+void add_placeholder_colors(pipeline_key& k);
+
 struct shader {
     VkShaderModule module = VK_NULL_HANDLE;
     VkPipeline library = VK_NULL_HANDLE;
@@ -62,11 +63,9 @@ struct shader {
 
 class pipelines {
 public:
-    bool create(vk_device& d, const std::string& cache_path);
-    void save_cache(bool wait);
+    bool create(vk_device& d, const std::string& cache_dir);
     void precompile(shader_cache& shaders);
     VkPipelineLayout layout() const { return m_layout; }
-    VkPipelineCache cache() const { return m_cache; }
     VkDescriptorSetLayout buffer_set_layout() const { return m_sets[RSX_SPV_SET_BUFFERS]; }
     VkPipeline get(const pipeline_key& key, const shader& vs, const shader& fs, bool sync = false);
     bool fast_link() const { return m_libraries; }
@@ -90,13 +89,14 @@ private:
     };
 
     void worker(bool urgent_only);
-    bool open_db();
+    void open_db();
     bool usable(const pipeline_key& k) const;
     void record(char type, const void* a, size_t an, const void* b, size_t bn);
-    VkPipeline create_pipeline(VkGraphicsPipelineCreateInfo pi) const;
+    VkPipeline create_pipeline(const VkGraphicsPipelineCreateInfo& pi) const;
     VkPipeline monolithic(const pipeline_key& k, const shader& vs, const shader& fs) const;
     VkPipeline link(const pipeline_key& k, const shader& vs, const shader& fs, bool optimized);
     VkPipeline output_library(const pipeline_key& k);
+    void build_output_libraries();
     VkPipeline input_library(uint32_t topology_class);
     void fill_output(const pipeline_key& k, VkPipelineColorBlendStateCreateInfo& cb, VkPipelineColorBlendAttachmentState* att,
                      VkPipelineRenderingCreateInfo& ri, VkFormat* formats) const;
@@ -106,8 +106,6 @@ private:
     vk_device* m_d = nullptr;
     VkDescriptorSetLayout m_sets[2] = {};
     VkPipelineLayout m_layout = VK_NULL_HANDLE;
-    VkPipelineCache m_cache = VK_NULL_HANDLE;
-    std::string m_cache_path;
     std::vector<VkDynamicState> m_dynamic;
     bool m_libraries = false;
     bool m_dynamic_blend = false;
@@ -143,10 +141,6 @@ private:
     unsigned m_background_running = 0;
     unsigned m_background_limit = 1;
     unsigned m_urgent_busy = 0;
-    mutable std::atomic<bool> m_cache_dirty{ false };
-    std::mutex m_save_lock;
-    std::chrono::steady_clock::time_point m_saved{};
-    void save_cache_periodic();
 };
 
 }

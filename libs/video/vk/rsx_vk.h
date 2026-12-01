@@ -22,7 +22,7 @@ typedef struct rsx_vk_texture_patch {
                  uint8_t* staging);
 } rsx_vk_texture_patch;
 
-const rsx_renderer* rsx_vk_renderer(const char* title, const char* cache_path, const char* icon_path);
+const rsx_renderer* rsx_vk_renderer(const char* title, const char* cache_dir, const char* icon_path);
 void rsx_vk_set_texture_patch(const rsx_vk_texture_patch* patch);
 void rsx_vk_set_resolution_scale(u32 num_x, u32 den_x, u32 num_y, u32 den_y);
 void rsx_vk_set_aa(enum rsx_vk_aa aa);

@@ -2,7 +2,7 @@
 
 namespace vk {
 
-bool depth_pack::create(vk_device& d, VkPipelineCache cache)
+bool depth_pack::create(vk_device& d)
 {
     m_sampler = make_sampler(d.dev, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT);
     if (!m_sampler ||
@@ -10,7 +10,7 @@ bool depth_pack::create(vk_device& d, VkPipelineCache cache)
                      VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_COMPUTE_BIT, 12, m_set, m_layout))
         return false;
     for (int v = 0; v < 2; v++)
-        if (!compute_pipeline(d, cache, m_layout, [v](rsx_spv_blob* b) { return rsx_spv_depth_pack(v, b); }, m_pipe[v])) return false;
+        if (!compute_pipeline(d, m_layout, [v](rsx_spv_blob* b) { return rsx_spv_depth_pack(v, b); }, m_pipe[v])) return false;
     return true;
 }
 
