@@ -214,6 +214,7 @@ enum rsx_spv_ssaa_mode {
 int  rsx_spv_ssaa_vs(rsx_spv_blob* out);
 int  rsx_spv_ssaa_fs(int mode, int ten_bit, rsx_spv_blob* out);
 void rsx_spv_blob_free(rsx_spv_blob* blob);
+void rsx_spv_preserve_inf_nan(int on);
 
 #ifdef __cplusplus
 }

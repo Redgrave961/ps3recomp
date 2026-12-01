@@ -325,8 +325,10 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     d.caps.r16_uint_storage = d.features.features.shaderStorageImageExtendedFormats &&
                               format_has(VK_FORMAT_R16_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     {
-        VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &d.driver };
+        VkPhysicalDeviceFloatControlsProperties fc{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES, &d.driver };
+        VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &fc };
         vkGetPhysicalDeviceProperties2(d.gpu, &p2);
+        d.caps.inf_nan_preserve = fc.shaderSignedZeroInfNanPreserveFloat32 != VK_FALSE;
     }
     d.caps.placeholder_color = d.driver.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     if (d.caps.custom_border_color) {

@@ -63,6 +63,16 @@ fs::path exe_dir()
 }
 
 enum ngx_slot : size_t { k_set_f = 1, k_set_ui = 3, k_set_i = 4, k_set_void = 7, k_get_ui = 11, k_get_i = 12, k_get_void = 15 };
+
+bool fp8_matrix(const VkPhysicalDeviceFeatures2& f)
+{
+    for (auto* s = static_cast<const VkBaseInStructure*>(f.pNext); s; s = s->pNext)
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT) {
+            const auto* f8 = reinterpret_cast<const VkPhysicalDeviceShaderFloat8FeaturesEXT*>(s);
+            return f8->shaderFloat8 && f8->shaderFloat8CooperativeMatrix;
+        }
+    return false;
+}
 #endif
 
 using ngx_init_fn = NVSDK_NGX_Result(NVSDK_CONV*)(const char*, NVSDK_NGX_EngineType, const char*, const wchar_t*, VkInstance, VkPhysicalDevice,
@@ -462,7 +472,12 @@ bool upscaler::init_ffx()
             continue;
         }
         m_fsr[u].api = (int)i;
-        std::snprintf(m_fsr[u].version, sizeof m_fsr[u].version, "%.*s", (int)std::strcspn(newest, " "), newest);
+#ifdef _WIN32
+        constexpr const char* lite = "";
+#else
+        const char* lite = u == RSX_VK_UPSCALER_FSR4 && !fp8_matrix(m_d->features) ? " Lite" : "";
+#endif
+        std::snprintf(m_fsr[u].version, sizeof m_fsr[u].version, "%.*s%s", (int)std::strcspn(newest, " "), newest, lite);
     }
     return m_fsr[RSX_VK_UPSCALER_FSR4].api >= 0 || m_fsr[RSX_VK_UPSCALER_FSR3].api >= 0;
 }

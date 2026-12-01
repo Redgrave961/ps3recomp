@@ -279,12 +279,10 @@ void renderer::barrier(VkCommandBuffer cmd, image& img, VkImageLayout layout, Vk
         (img.stage & stage) == stage && (img.access & access) == access) {
         return;
     }
-    const bool to_shader_read = layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && !(access & writes);
-    const VkPipelineStageFlags2 dst_stage = to_shader_read ? (stage | k_shader_read_stages) : stage;
     VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
     b.srcStageMask = img.stage ? img.stage : VK_PIPELINE_STAGE_2_NONE;
     b.srcAccessMask = img.access & writes;
-    b.dstStageMask = dst_stage;
+    b.dstStageMask = stage;
     b.dstAccessMask = access;
     b.oldLayout = img.layout;
     b.newLayout = layout;
@@ -297,7 +295,7 @@ void renderer::barrier(VkCommandBuffer cmd, image& img, VkImageLayout layout, Vk
     di.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &di);
     img.layout = layout;
-    img.stage = dst_stage;
+    img.stage = stage;
     img.access = access;
 }
 
@@ -565,8 +563,10 @@ surface* renderer::surface_for(u32 ea, u32 pitch, u32 width, u32 height, u32 for
     }
     if (!create_image(s->img, vf, scale.x.edge(s->width * aa_u), scale.y.edge(s->height * aa_v), surface_usage(depth), aspect)) return nullptr;
 
+    const bool grow_valid = grow_from && grow_from->state == SURFACE_VALID;
+    if (grow_valid && !load_surface(*s)) return nullptr;
     VkCommandBuffer c = cmd();
-    if (grow_from) {
+    if (grow_valid) {
         end_rendering();
         const trace_span span(*this, c, "surface grow %ux%u", s->img.width, s->img.height);
         if (grow_from->img.format == s->img.format) {
@@ -589,10 +589,11 @@ surface* renderer::surface_for(u32 ea, u32 pitch, u32 width, u32 height, u32 for
             vkCmdBlitImage(c, grow_from->img.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->img.handle,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
         }
-        s->state = grow_from->state;
         s->gpu_dirty = grow_from->gpu_dirty;
         s->version = ++m_content_clock;
         s->depth_version = s->version;
+    }
+    if (grow_from) {
         retire(grow_from);
         m_fb_dirty = true;
     }

@@ -42,7 +42,8 @@ enum {
     OpShiftRightArithmetic = 195, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpBitwiseAnd = 199,
     OpNot = 200, OpBitFieldSExtract = 202, OpDPdx = 207, OpDPdy = 208, OpLoopMerge = 246,
     OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpSwitch = 251,
-    OpReturn = 253, OpTerminateInvocation = 4416, OpDemoteToHelperInvocation = 5380
+    OpReturn = 253, OpTerminateInvocation = 4416, OpDemoteToHelperInvocation = 5380,
+    EM_SignedZeroInfNanPreserve = 4461, CAP_SignedZeroInfNanPreserve = 4466
 };
 
 enum {
@@ -377,6 +378,13 @@ static void fn_end(spv* s)
     s->depth--;
 }
 
+static int g_preserve_inf_nan;
+
+void rsx_spv_preserve_inf_nan(int on)
+{
+    g_preserve_inf_nan = on;
+}
+
 static spv* spv_begin(void)
 {
     spv* s = g_spv;
@@ -422,6 +430,7 @@ static int spv_finish(spv* s, u32 model, const u32* caps, u32 ncaps, u32 entry, 
     h[3] = s->id;
     h[4] = 0;
     for (u32 i = 0; i < ncaps; i++) sb_ins(s, o, OpCapability, &caps[i], 1);
+    if (g_preserve_inf_nan) sb_ins(s, o, OpCapability, (const u32[]){ CAP_SignedZeroInfNanPreserve }, 1);
     {
         u32 at = o->n;
         sb_grow(s, o, 2);
@@ -444,6 +453,7 @@ static int spv_finish(spv* s, u32 model, const u32* caps, u32 ncaps, u32 entry, 
         }
     }
     for (u32 i = 0; i < nmodes; i++) sb_ins(s, o, OpExecutionMode, (const u32[]){ entry, modes[i] }, 2);
+    if (g_preserve_inf_nan) sb_ins(s, o, OpExecutionMode, (const u32[]){ entry, EM_SignedZeroInfNanPreserve, 32 }, 3);
     if (model == 5) sb_ins(s, o, OpExecutionMode, (const u32[]){ entry, 17, 8, 8, 1 }, 5);
     sb_cat(s, o, &s->deco);
     sb_cat(s, o, &s->tvc);
@@ -562,14 +572,6 @@ static u32 set_op(spv* s, u32 opc, u32 a, u32 b)
 {
     u32 c = I(s, opc, tb4(s), a, b);
     return sel(s, tv4(s), c, cvs(s, 1.0f), cvs(s, 0.0f));
-}
-
-static u32 safe_denom_f(spv* s, u32 x)
-{
-    u32 TF = tf(s);
-    u32 ok = I(s, OpFOrdGreaterThanEqual, tbool(s), X(s, TF, GL_FAbs, x), cf(s, 1e-10f));
-    u32 neg = I(s, OpFOrdLessThan, tbool(s), x, cf(s, 0.0f));
-    return sel(s, TF, ok, x, sel(s, TF, neg, cf(s, -1e-10f), cf(s, 1e-10f)));
 }
 
 static u32 lit_op(spv* s, u32 v)
@@ -1334,17 +1336,17 @@ static u32 vp_ins(vpc* c, u32 pc)
             break;
         }
         case SCA_RSQ:
-            sres = splat(s, fdiv(s, TF, cf(s, 1.0f), X(s, TF, GL_Sqrt, X(s, TF, GL_NMax, X(s, TF, GL_FAbs, exf(s, x, 0)), cf(s, 1e-10f)))));
+            sres = splat(s, fdiv(s, TF, cf(s, 1.0f), X(s, TF, GL_Sqrt, X(s, TF, GL_FAbs, exf(s, x, 0)))));
             break;
         case SCA_EXP: {
-            u32 t = X(s, TF, GL_NClamp, exf(s, x, 0), cf(s, -126.0f), cf(s, 126.0f));
+            u32 t = exf(s, x, 0);
             u32 fl = X(s, TF, GL_Floor, t);
             sres = vec4c(s, X(s, TF, GL_Exp2, fl), fsub(s, TF, t, fl), X(s, TF, GL_Exp2, t), cf(s, 1.0f));
             break;
         }
         case SCA_LOG: {
             u32 t = X(s, TF, GL_FAbs, exf(s, x, 0));
-            u32 l = X(s, TF, GL_Log2, X(s, TF, GL_NMax, t, cf(s, 1e-10f)));
+            u32 l = X(s, TF, GL_Log2, t);
             u32 e = X(s, TF, GL_Floor, l);
             u32 m = fdiv(s, TF, t, X(s, TF, GL_Exp2, e));
             u32 z = I(s, OpFOrdEqual, tbool(s), t, cf(s, 0.0f));
@@ -1352,8 +1354,8 @@ static u32 vp_ins(vpc* c, u32 pc)
             break;
         }
         case SCA_LIT: sres = lit_op(s, x); break;
-        case SCA_LG2: sres = X(s, T4, GL_Log2, X(s, T4, GL_NMax, X(s, T4, GL_FAbs, x), cvs(s, 1e-10f))); break;
-        case SCA_EX2: sres = X(s, T4, GL_Exp2, X(s, T4, GL_NClamp, x, cvs(s, -126.0f), cvs(s, 126.0f))); break;
+        case SCA_LG2: sres = X(s, T4, GL_Log2, X(s, T4, GL_FAbs, x)); break;
+        case SCA_EX2: sres = X(s, T4, GL_Exp2, x); break;
         case SCA_SIN: sres = X(s, T4, GL_Sin, x); break;
         case SCA_COS: sres = X(s, T4, GL_Cos, x); break;
         default: break;
@@ -2018,17 +2020,20 @@ static u32 fp_readH(fpc* c, u32 m)
 
 static u32 f16_quantize(spv* s, u32 v)
 {
-    u32 cl = X(s, tv4(s), GL_NClamp, v, cvs(s, -65504.0f), cvs(s, 65504.0f));
-    u32 p0 = X(s, tu(s), GL_PackHalf2x16, I(s, OpVectorShuffle, tv2(s), cl, cl, 0, 1));
-    u32 p1 = X(s, tu(s), GL_PackHalf2x16, I(s, OpVectorShuffle, tv2(s), cl, cl, 2, 3));
-    u32 u0 = X(s, tv2(s), GL_UnpackHalf2x16, p0);
-    u32 u1 = X(s, tv2(s), GL_UnpackHalf2x16, p1);
-    return shuf(s, tv4(s), u0, u1, 0, 1, 2, 3);
+    u32 raw = bc(s, tu4(s), v);
+    u32 normal = bc(s, tv4(s), uand(s, tu4(s), raw, cus(s, 0xFFFFE000u)));
+    u32 tr = fmul(s, tv4(s), X(s, tv4(s), GL_Trunc, fmul(s, tv4(s), normal, cvs(s, 16777216.0f))), cvs(s, 1.0f / 16777216.0f));
+    u32 ovf = I(s, OpUGreaterThanEqual, tb4(s), uand(s, tu4(s), raw, cus(s, 0x7FFFFFFFu)), cus(s, 0x47800000u));
+    return sel(s, tv4(s), ovf, fmul(s, tv4(s), v, cvs(s, 1e35f)), tr);
 }
 
 static u32 f16_32_clamp(spv* s, u32 v)
 {
-    return X(s, tv4(s), GL_NClamp, v, cvs(s, -65504.0f), cvs(s, 65504.0f));
+    u32 raw = bc(s, tu4(s), v);
+    u32 den = I(s, OpIEqual, tb4(s), uand(s, tu4(s), raw, cus(s, 0x7F800000u)), cu4z(s));
+    u32 fl = sel(s, tv4(s), den, cvs(s, 0.0f), v);
+    u32 ovf = I(s, OpFOrdGreaterThanEqual, tb4(s), X(s, tv4(s), GL_FAbs, v), cvs(s, 65536.0f));
+    return sel(s, tv4(s), ovf, fmul(s, tv4(s), v, cvs(s, 1e35f)), fl);
 }
 
 static u32 precision_clamp(spv* s, u32 v, float lo, float hi)
@@ -2227,13 +2232,13 @@ static u32 fp_fog_compute(fpc* c)
     label(s, le1);
     {
         u32 e1 = fsub(s, TF, fadd(s, TF, fmul(s, TF, p1, x), p0), cf(s, 1.5f));
-        st(s, yv, X(s, TF, GL_NClamp, X(s, TF, GL_Exp, X(s, TF, GL_NClamp, fmul(s, TF, cf(s, 11.084f), e1), cf(s, -80.0f), cf(s, 80.0f))), cf(s, 0.0f), cf(s, 1.0f)));
+        st(s, yv, X(s, TF, GL_NClamp, X(s, TF, GL_Exp, fmul(s, TF, cf(s, 11.084f), e1)), cf(s, 0.0f), cf(s, 1.0f)));
         V(s, OpBranch, merge);
     }
     label(s, le1a);
     {
         u32 e1a = fsub(s, TF, fadd(s, TF, fmul(s, TF, p1, X(s, TF, GL_FAbs, x)), p0), cf(s, 1.5f));
-        st(s, yv, X(s, TF, GL_NClamp, X(s, TF, GL_Exp, X(s, TF, GL_NClamp, fmul(s, TF, cf(s, 11.084f), e1a), cf(s, -80.0f), cf(s, 80.0f))), cf(s, 0.0f), cf(s, 1.0f)));
+        st(s, yv, X(s, TF, GL_NClamp, X(s, TF, GL_Exp, fmul(s, TF, cf(s, 11.084f), e1a)), cf(s, 0.0f), cf(s, 1.0f)));
         V(s, OpBranch, merge);
     }
     label(s, le2);
@@ -2391,7 +2396,7 @@ static u32 srgb_to_linear(spv* s, u32 cs)
 {
     u32 T4 = tv4(s);
     u32 a = fdiv(s, T4, cs, cvs(s, 12.92f));
-    u32 base = X(s, T4, GL_NMax, fdiv(s, T4, fadd(s, T4, cs, cvs(s, 0.055f)), cvs(s, 1.055f)), cvs(s, 1e-10f));
+    u32 base = fdiv(s, T4, fadd(s, T4, cs, cvs(s, 0.055f)), cvs(s, 1.055f));
     u32 b = X(s, T4, GL_Pow, base, cvs(s, 2.4f));
     return sel(s, T4, I(s, OpFOrdGreaterThan, tb4(s), cs, cvs(s, 0.04045f)), b, a);
 }
@@ -2400,7 +2405,7 @@ static u32 linear_to_srgb(spv* s, u32 cl)
 {
     u32 T4 = tv4(s);
     u32 low = fmul(s, T4, cl, cvs(s, 12.92f));
-    u32 high = fsub(s, T4, fmul(s, T4, cvs(s, 1.055f), X(s, T4, GL_Pow, X(s, T4, GL_NMax, cl, cvs(s, 1e-10f)), cvs(s, 1.0f / 2.4f))), cvs(s, 0.055f));
+    u32 high = fsub(s, T4, fmul(s, T4, cvs(s, 1.055f), X(s, T4, GL_Pow, cl, cvs(s, 1.0f / 2.4f))), cvs(s, 0.055f));
     u32 lt = I(s, OpFOrdLessThan, tb4(s), cl, cvs(s, 0.0031308f));
     return X(s, T4, GL_NClamp, sel(s, T4, lt, low, high), cvs(s, 0.0f), cvs(s, 1.0f));
 }
@@ -2539,7 +2544,7 @@ static u32 fp_tex(fpc* c, const fpi* i, u32 op, u32 s0, u32 s1, u32 s2)
     u32 ts = fp_texstate(c, unit);
     u32 ctl = ex(s, tu(s), ts, 0);
     u32 w = exf(s, coord, 3);
-    if (proj) coord = I(s, OpVectorTimesScalar, T4, coord, fdiv(s, TF, cf(s, 1.0f), safe_denom_f(s, w)));
+    if (proj) coord = I(s, OpVectorTimesScalar, T4, coord, fdiv(s, TF, cf(s, 1.0f), w));
     u32 unn = bitset(s, ctl, 15);
     u32 sc = bc(s, tv2(s), I(s, OpVectorShuffle, tu2(s), ts, ts, 2, 3));
     u32 fct = sel(s, tv2(s), unn, sc, cv2(s, 1.0f, 1.0f));
@@ -2744,10 +2749,10 @@ static void fp_alu(fpc* c, const fpi* i, u32 pc)
     case FP_TEX: case FP_TXP: case FP_TXD: case FP_TXB: case FP_TXL: case FP_TEXBEM: case FP_TXPBEM:
         v = fp_tex(c, i, op, a, b, d);
         break;
-    case FP_RCP: v = splat(s, fdiv(s, TF, cf(s, 1.0f), safe_denom_f(s, exf(s, a, 0)))); break;
-    case FP_RSQ: v = splat(s, fdiv(s, TF, cf(s, 1.0f), X(s, TF, GL_Sqrt, X(s, TF, GL_NMax, X(s, TF, GL_FAbs, exf(s, a, 0)), cf(s, 1e-10f))))); break;
-    case FP_EX2: v = splat(s, X(s, TF, GL_Exp2, X(s, TF, GL_NClamp, exf(s, a, 0), cf(s, -126.0f), cf(s, 126.0f)))); break;
-    case FP_LG2: v = splat(s, X(s, TF, GL_Log2, X(s, TF, GL_NMax, X(s, TF, GL_FAbs, exf(s, a, 0)), cf(s, 1e-10f)))); break;
+    case FP_RCP: v = splat(s, fdiv(s, TF, cf(s, 1.0f), exf(s, a, 0))); break;
+    case FP_RSQ: v = splat(s, fdiv(s, TF, cf(s, 1.0f), X(s, TF, GL_Sqrt, X(s, TF, GL_FAbs, exf(s, a, 0))))); break;
+    case FP_EX2: v = splat(s, X(s, TF, GL_Exp2, exf(s, a, 0))); break;
+    case FP_LG2: v = splat(s, X(s, TF, GL_Log2, X(s, TF, GL_FAbs, exf(s, a, 0)))); break;
     case FP_LIT: v = lit_op(s, a); break;
     case FP_LIF: {
         u32 y = exf(s, a, 1);
@@ -2796,15 +2801,15 @@ static void fp_alu(fpc* c, const fpi* i, u32 pc)
     case FP_NRM: {
         u32 x = I(s, OpVectorShuffle, tv3(s), a, a, 0, 1, 2);
         u32 d2 = I(s, OpDot, TF, x, x);
-        u32 ok = I(s, OpFOrdGreaterThan, tbool(s), d2, cf(s, 1e-20f));
-        u32 inv = fdiv(s, TF, cf(s, 1.0f), X(s, TF, GL_Sqrt, X(s, TF, GL_NMax, d2, cf(s, 1e-20f))));
+        u32 ok = I(s, OpFOrdGreaterThanEqual, tbool(s), d2, cf(s, 1.17549435e-38f));
+        u32 inv = fdiv(s, TF, cf(s, 1.0f), X(s, TF, GL_Sqrt, d2));
         u32 n = sel(s, tv3(s), ok, I(s, OpVectorTimesScalar, tv3(s), x, inv), x);
         v = shuf(s, T4, n, n, 0, 1, 2, 2);
         break;
     }
-    case FP_DIV: v = fdiv(s, T4, a, splat(s, safe_denom_f(s, exf(s, b, 0)))); break;
+    case FP_DIV: v = fdiv(s, T4, a, splat(s, exf(s, b, 0))); break;
     case FP_DIVSQ: {
-        u32 q = fdiv(s, T4, a, splat(s, X(s, TF, GL_Sqrt, X(s, TF, GL_NMax, X(s, TF, GL_FAbs, exf(s, b, 0)), cf(s, 1e-10f)))));
+        u32 q = fdiv(s, T4, a, splat(s, X(s, TF, GL_Sqrt, X(s, TF, GL_FAbs, exf(s, b, 0)))));
         v = sel(s, T4, I(s, OpFOrdGreaterThan, tb4(s), X(s, T4, GL_FAbs, a), cvs(s, 0.0f)), q, a);
         break;
     }
@@ -3015,7 +3020,7 @@ int rsx_spv_fragment(const u32* ucode, u32 max_words, const rsx_spv_fp_key* key,
             if (!(key->output_mask & (1u << k))) continue;
             u32 ov = gvar(s, tv4(s), SC_Output, 0);
             deco1(s, ov, DEC_Location, k);
-            st(s, ov, fp32 ? col[k] : X(s, tv4(s), GL_NClamp, col[k], cvs(s, -65504.0f), cvs(s, 65504.0f)));
+            st(s, ov, col[k]);
         }
         if (depth) {
             u32 fd = gvar(s, tf(s), SC_Output, 0);
