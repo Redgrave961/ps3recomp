@@ -198,7 +198,7 @@ std::atomic<bool> g_ffx_pipeline_failed{ false };
 VKAPI_ATTR VkResult VKAPI_CALL ffx_create_compute_pipelines(VkDevice dev, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* infos,
                                                             const VkAllocationCallbacks* alloc, VkPipeline* out)
 {
-    const VkResult r = vk_pipelines_valid(dev, vkCreateComputePipelines(dev, cache, count, infos, alloc, out), count, out, alloc);
+    const VkResult r = vk_pipelines_valid(vkDestroyPipeline, dev, vkCreateComputePipelines(dev, cache, count, infos, alloc, out), count, out, alloc);
     if (r != VK_SUCCESS) {
         g_ffx_pipeline_failed.store(true, std::memory_order_relaxed);
         std::fprintf(stderr, "[vk] FSR: the graphics driver could not build compute shader '%s' (%d)\n", count ? infos[0].stage.pName : "", (int)r);
@@ -333,7 +333,6 @@ ffxReturnCode_t ffx_upscale(const ffx_api& api, void* context, VkCommandBuffer c
     dd.cameraFar = std::max(frame.far_clip, dd.cameraNear + 1.f);
     dd.cameraFovAngleVertical = frame.fov_y > 0.01f ? frame.fov_y : 1.0f;
     dd.viewSpaceToMetersFactor = 0.02f;
-    dd.flags = frame.hdr ? 0u : (uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
     ffxContext ctx = static_cast<ffxContext>(context);
     return api.dispatch(&ctx, &dd.header);
 }
@@ -343,8 +342,9 @@ ffxReturnCode_t ffx_upscale(const ffx_api& api, void* context, VkCommandBuffer c
 std::vector<std::string> ngx_vulkan_extensions(VkInstance instance, VkPhysicalDevice gpu, const std::string& cache_dir)
 {
     if (gpu) {
+        const auto get_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties"));
         VkPhysicalDeviceProperties props;
-        vkGetPhysicalDeviceProperties(gpu, &props);
+        get_props(gpu, &props);
         if (props.vendorID != 0x10DEu) return {};
     }
     void* core = ngx_core();
@@ -412,7 +412,9 @@ bool upscaler::init_mv_pipeline()
            push_layout(m_d->dev, { sampled, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sampled }, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_COMPUTE_BIT,
                        96, m_mv_set, m_mv_layout) &&
            compute_pipeline(*m_d, m_mv_layout, rsx_spv_motion_vectors, m_mv_pipe) &&
-           compute_pipeline(*m_d, m_mv_layout, rsx_spv_upscale_alpha, m_alpha_pipe);
+           compute_pipeline(*m_d, m_mv_layout, rsx_spv_upscale_alpha, m_alpha_pipe) &&
+           compute_pipeline(*m_d, m_mv_layout, rsx_spv_upscale_decode, m_decode_pipe) &&
+           compute_pipeline(*m_d, m_mv_layout, rsx_spv_upscale_encode, m_encode_pipe);
 }
 
 bool upscaler::ensure_image(work_image& img, VkFormat format, uint32_t width, uint32_t height)
@@ -611,7 +613,6 @@ bool upscaler::warm_ffx(rsx_vk_upscaler u, void* ctx, const prepared& key)
                              VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
             rsx_vk_upscale_frame frame{};
             frame.reset = 1;
-            frame.hdr = 1;
             frame.dt_ms = 16.7f;
             return ffx_upscale(ffx_of(m_fsr[u]), ctx, cmd, { img[0].image, img[0].view, specs[0].format, specs[0].w, specs[0].h },
                                { img[1].image, img[1].view, specs[1].format, specs[1].w, specs[1].h },
@@ -809,9 +810,10 @@ void upscaler::release_unused(int mode)
 {
     if (m_ffx_upscaler != rsx_vk_mode_upscaler(mode)) destroy_ffx_context();
     if (!is_dlss_mode(mode)) destroy_ngx_feature();
+    if (!is_fsr(rsx_vk_mode_upscaler(mode))) destroy_image(m_linear);
     if (mode == RSX_VK_UPSCALE_OFF) {
         destroy_image(m_mv);
-        destroy_image(m_alpha);
+        destroy_image(m_upscaled);
     }
 }
 
@@ -823,7 +825,8 @@ void upscaler::destroy()
     for (const rsx_vk_upscaler u : { RSX_VK_UPSCALER_FSR4, RSX_VK_UPSCALER_FSR3 }) release_ffx(u);
     release_ngx();
     destroy_image(m_mv);
-    destroy_image(m_alpha);
+    destroy_image(m_upscaled);
+    destroy_image(m_linear);
     collect(UINT64_MAX);
     join_prep();
     for (ffx_api& api : g_ffx_api) {
@@ -832,8 +835,10 @@ void upscaler::destroy()
     }
     m_fsr = {};
     if (m_mv_pipe) vkDestroyPipeline(m_d->dev, m_mv_pipe, nullptr);
-    if (m_alpha_pipe) vkDestroyPipeline(m_d->dev, m_alpha_pipe, nullptr);
-    m_alpha_pipe = VK_NULL_HANDLE;
+    for (VkPipeline* pipe : { &m_alpha_pipe, &m_decode_pipe, &m_encode_pipe }) {
+        if (*pipe) vkDestroyPipeline(m_d->dev, *pipe, nullptr);
+        *pipe = VK_NULL_HANDLE;
+    }
     if (m_mv_layout) vkDestroyPipelineLayout(m_d->dev, m_mv_layout, nullptr);
     if (m_mv_set) vkDestroyDescriptorSetLayout(m_d->dev, m_mv_set, nullptr);
     if (m_sampler) vkDestroySampler(m_d->dev, m_sampler, nullptr);
@@ -1050,17 +1055,35 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
     const upscale_image mv{ m_mv.image, m_mv.view, VK_FORMAT_R16G16_SFLOAT, m_mv.w, m_mv.h };
-    const bool keep_alpha = frame.hdr != 0;
+    const bool hdr = frame.hdr != 0;
     upscale_image target = output;
-    if (keep_alpha) {
-        if (!m_alpha_pipe || !ensure_image(m_alpha, VK_FORMAT_R16G16B16A16_SFLOAT, display_w, display_h)) return false;
-        transition(cmd, m_alpha.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+    if (hdr || fsr) {
+        if (!m_alpha_pipe || !ensure_image(m_upscaled, VK_FORMAT_R16G16B16A16_SFLOAT, display_w, display_h)) return false;
+        transition(cmd, m_upscaled.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-        target = { m_alpha.image, m_alpha.view, VK_FORMAT_R16G16B16A16_SFLOAT, display_w, display_h };
+        target = { m_upscaled.image, m_upscaled.view, VK_FORMAT_R16G16B16A16_SFLOAT, display_w, display_h };
     }
     if (fsr) {
-        if (ffx_upscale(ffx_of(m_fsr[u]), m_ffx_ctx, cmd, color, depth, mv, target, frame) == FFX_API_RETURN_OK) {
-            if (keep_alpha) merge_alpha(cmd, color, output, frame);
+        upscale_image input = color;
+        if (!hdr) {
+            if (!m_decode_pipe || !m_encode_pipe || !ensure_image(m_linear, VK_FORMAT_R16G16B16A16_SFLOAT, render_w, render_h)) return false;
+            transition(cmd, m_linear.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            input = { m_linear.image, m_linear.view, VK_FORMAT_R16G16B16A16_SFLOAT, render_w, render_h };
+            transfer(cmd, m_decode_pipe, color, input);
+            transition(cmd, m_linear.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        }
+        if (ffx_upscale(ffx_of(m_fsr[u]), m_ffx_ctx, cmd, input, depth, mv, target, frame) == FFX_API_RETURN_OK) {
+            if (hdr) {
+                merge_alpha(cmd, color, output, frame);
+            } else {
+                transition(cmd, m_upscaled.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                transfer(cmd, m_encode_pipe, target, output);
+            }
             return true;
         }
         std::fprintf(stderr, "[vk] FSR %s dispatch rejected, disabling it\n", m_fsr[u].version);
@@ -1090,7 +1113,7 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
     ngx_set(p, NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1.f);
     ngx_set(p, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, std::max(frame.dt_ms, 0.1f));
     if (NVSDK_NGX_SUCCEED(g_ngx.eval(cmd, static_cast<NVSDK_NGX_Handle*>(m_ngx_handle), p, nullptr))) {
-        if (keep_alpha) merge_alpha(cmd, color, output, frame);
+        if (hdr) merge_alpha(cmd, color, output, frame);
         return true;
     }
     std::fprintf(stderr, "[vk] DLSS evaluate rejected, disabling it\n");
@@ -1100,7 +1123,7 @@ bool upscaler::dispatch(VkCommandBuffer cmd, int mode, const upscale_image& colo
 
 void upscaler::merge_alpha(VkCommandBuffer cmd, const upscale_image& color, const upscale_image& output, const rsx_vk_upscale_frame& frame)
 {
-    transition(cmd, m_alpha.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    transition(cmd, m_upscaled.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     struct {
@@ -1111,11 +1134,21 @@ void upscaler::merge_alpha(VkCommandBuffer cmd, const upscale_image& color, cons
           frame.jitter_y / (float)color.height };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_alpha_pipe);
     push_images(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mv_layout,
-                { { m_sampler, m_alpha.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                { { m_sampler, m_upscaled.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
                   { VK_NULL_HANDLE, output.view, VK_IMAGE_LAYOUT_GENERAL },
                   { m_sampler, color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } });
     vkCmdPushConstants(cmd, m_mv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd, (output.width + 7u) / 8u, (output.height + 7u) / 8u, 1);
+}
+
+void upscaler::transfer(VkCommandBuffer cmd, VkPipeline pipe, const upscale_image& src, const upscale_image& dst)
+{
+    const uint32_t pc[2] = { dst.width, dst.height };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    push_images(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_mv_layout,
+                { { m_sampler, src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { VK_NULL_HANDLE, dst.view, VK_IMAGE_LAYOUT_GENERAL } });
+    vkCmdPushConstants(cmd, m_mv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    vkCmdDispatch(cmd, (dst.width + 7u) / 8u, (dst.height + 7u) / 8u, 1);
 }
 
 }

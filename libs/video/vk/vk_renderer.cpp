@@ -143,7 +143,7 @@ bool renderer::open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, con
         VK_TRY(vkAllocateCommandBuffers(d.dev, &ai, &s.cmd));
     }
     m_ubo_align = std::max<VkDeviceSize>(16, d.props.limits.minUniformBufferOffsetAlignment);
-    m_shaders.init(d, m_pipelines);
+    m_shaders.init(d, m_pipelines, cache_dir);
     const VkPhysicalDeviceMemoryProperties* memory = nullptr;
     vmaGetMemoryProperties(d.vma, &memory);
     for (u32 i = 0; i < memory->memoryHeapCount; i++) {
@@ -156,7 +156,6 @@ bool renderer::open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, con
     if (!m_ring.create(d, ring_half, ring_half, timeline) || !m_pipelines.create(d, cache_dir) || !create_buffer_set() || !create_dummies() ||
         !m_occlusion.create(d, timeline) || !m_depth_pack.create(d) || !m_downscale.create(d))
         return false;
-    m_pipelines.precompile(m_shaders);
     m_upscaler.create(d, cache_dir, m_submitted);
     return true;
 }

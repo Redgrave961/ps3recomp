@@ -211,12 +211,11 @@ static void vp_transform(u32 at, int end_after_pos)
     }
 }
 
-static void run_vp(const char* name, u32 start, u32 out_mask, u32 tex_dims)
+static void run_vp(const char* name, u32 start, u32 user_clip)
 {
     rsx_spv_vp_key key;
     key.start = start;
-    key.output_mask = out_mask;
-    key.texture_dims = tex_dims;
+    key.user_clip = user_clip;
     rsx_spv_blob b = { 0 };
     rsx_spv_vp_info info;
     int rc = rsx_spv_vertex(g_vp, &key, &b, &info);
@@ -515,7 +514,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(5, &o);
     }
-    run_vp("transform", 0, RSX_SPV_VPOUT_FRONTDIFFUSE | RSX_SPV_VPOUT_TEX0, 0);
+    run_vp("transform", 0, 1);
 
     vp_clear();
     vp_transform(100, 0);
@@ -525,7 +524,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(104, &o);
     }
-    run_vp("transform_offset_start", 100, RSX_SPV_VPOUT_FRONTDIFFUSE, 0);
+    run_vp("transform_offset_start", 100, 1);
 
     vp_clear();
     {
@@ -547,7 +546,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(pc, &o);
     }
-    run_vp("all_vec_ops", 0, 0xFFFFFFFFu, 0);
+    run_vp("all_vec_ops", 0, 1);
 
     vp_clear();
     {
@@ -566,7 +565,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(pc, &o);
     }
-    run_vp("all_sca_ops", 0, 0xFFFFFFFFu, 0);
+    run_vp("all_sca_ops", 0, 1);
 
     vp_clear();
     {
@@ -609,7 +608,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(9, &o);
     }
-    run_vp("address_relative", 0, 0xFFFFFFFFu, 0);
+    run_vp("address_relative", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -649,7 +648,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(9, &o);
     }
-    run_vp("condition_codes", 0, 0xFFFFFFFFu, 0);
+    run_vp("condition_codes", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -707,7 +706,7 @@ static void vertex_tests(void)
         o = v_branch(12, 0, 7);
         vp_put(34, &o);
     }
-    run_vp("branches_calls_loops", 0, 0xFFFFFFFFu, 0);
+    run_vp("branches_calls_loops", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -725,7 +724,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(7, &o);
     }
-    run_vp("bra_indirect", 0, 0xFFFFFFFFu, 0);
+    run_vp("bra_indirect", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -749,8 +748,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(11, &o);
     }
-    run_vp("vertex_textures_1d_2d_cube_3d", 0, 0xFFFFFFFFu, 0 | (1u << 2) | (2u << 4) | (3u << 6));
-    run_vp("vertex_textures_all_2d", 0, 0xFFFFFFFFu, 0x55u);
+    run_vp("vertex_textures", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -763,9 +761,8 @@ static void vertex_tests(void)
             vp_put(pc++, &o);
         }
     }
-    run_vp("all_outputs_full_mask", 0, 0xFFFFFFFFu, 0);
-    run_vp("all_outputs_partial_mask", 0, RSX_SPV_VPOUT_FRONTDIFFUSE | RSX_SPV_VPOUT_FOG | (RSX_SPV_VPOUT_UC0 << 1) | RSX_SPV_VPOUT_TEX9, 0);
-    run_vp("all_outputs_no_mask", 0, 0, 0);
+    run_vp("all_outputs", 0, 1);
+    run_vp("all_outputs_no_user_clip", 0, 0);
 
     vp_clear();
     {
@@ -774,7 +771,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(0, &o);
     }
-    run_vp("no_position_write", 0, 0xFFFFFFFFu, 0);
+    run_vp("no_position_write", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -786,7 +783,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(5, &o);
     }
-    run_vp("abort_src_check", 0, 0xFFFFFFFFu, 0);
+    run_vp("abort_src_check", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -798,7 +795,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(5, &o);
     }
-    run_vp("unknown_opcode", 0, 0xFFFFFFFFu, 0);
+    run_vp("unknown_opcode", 0, 1);
 
     vp_clear();
     vp_transform(0, 0);
@@ -830,7 +827,7 @@ static void vertex_tests(void)
         o.end = 1;
         vp_put(5, &o);
     }
-    run_vp("dual_issue", 0, 0xFFFFFFFFu, 0);
+    run_vp("dual_issue", 0, 1);
 
     vp_clear();
     {
@@ -851,7 +848,7 @@ static void vertex_tests(void)
             vp_put(pc++, &o);
         }
     }
-    run_vp("large_256", 0, 0xFFFFFFFFu, 0);
+    run_vp("large_256", 0, 1);
 }
 
 static void fragment_tests(void)
@@ -1268,7 +1265,7 @@ static void regression_tests(void)
     }
     if (fp_build("fp_export32_unclamped", 0x40, 0x3, &b)) check("fp32 export not clamped to half range", spv_count(&b, 43, 1, k_f16_max) == 0);
     rsx_spv_blob_free(&b);
-    if (fp_build("fp_export16_clamped", 0x00, 0x3, &b)) check("fp16 export clamped to half range", spv_count(&b, 43, 1, k_f16_max) > 0);
+    if (fp_build("fp_export16_unclamped", 0x00, 0x3, &b)) check("fp16 export passes the stored half values through unclamped", spv_count(&b, 43, 1, k_f16_max) == 0);
     rsx_spv_blob_free(&b);
 
     fp_begin();
@@ -1323,7 +1320,7 @@ static void regression_tests(void)
     vp_clear();
     vp_transform(0, 1);
     {
-        rsx_spv_vp_key key = { 0, RSX_SPV_VPOUT_FRONTDIFFUSE, 0 };
+        rsx_spv_vp_key key = { 0, 0 };
         rsx_spv_vp_info info;
         int rc = rsx_spv_vertex(g_vp, &key, &b, &info);
         check("vp_frequency_divider translate", rc == 0);
@@ -1360,6 +1357,8 @@ static void utility_shaders(void)
     run_utility("util_overlay_fs", rsx_spv_overlay_fs(&b), &b);
     run_utility("util_motion_vectors", rsx_spv_motion_vectors(&b), &b);
     run_utility("util_upscale_alpha", rsx_spv_upscale_alpha(&b), &b);
+    run_utility("util_upscale_decode", rsx_spv_upscale_decode(&b), &b);
+    run_utility("util_upscale_encode", rsx_spv_upscale_encode(&b), &b);
     run_utility("util_ssaa_vs", rsx_spv_ssaa_vs(&b), &b);
     static const char* const ssaa_names[] = { "util_ssaa_copy", "util_ssaa_half", "util_ssaa_box", "util_ssaa_mitchell6", "util_ssaa_mitchell8" };
     for (int mode = RSX_SPV_SSAA_COPY; mode <= RSX_SPV_SSAA_MITCHELL8; mode++)

@@ -65,6 +65,7 @@ private:
     bool ensure_image(work_image& img, VkFormat format, uint32_t width, uint32_t height);
     void destroy_image(work_image& img);
     void merge_alpha(VkCommandBuffer cmd, const upscale_image& color, const upscale_image& output, const rsx_vk_upscale_frame& frame);
+    void transfer(VkCommandBuffer cmd, VkPipeline pipe, const upscale_image& src, const upscale_image& dst);
     bool init_ffx();
     void destroy_ffx_context();
     void* create_ffx_context(rsx_vk_upscaler u, uint32_t max_w, uint32_t max_h);
@@ -93,8 +94,11 @@ private:
     VkPipelineLayout m_mv_layout = VK_NULL_HANDLE;
     VkPipeline m_mv_pipe = VK_NULL_HANDLE;
     VkPipeline m_alpha_pipe = VK_NULL_HANDLE;
+    VkPipeline m_decode_pipe = VK_NULL_HANDLE;
+    VkPipeline m_encode_pipe = VK_NULL_HANDLE;
     work_image m_mv;
-    work_image m_alpha;
+    work_image m_upscaled;
+    work_image m_linear;
 
     std::array<fsr_provider, RSX_VK_UPSCALER_COUNT> m_fsr{};
     void* m_ffx_ctx = nullptr;

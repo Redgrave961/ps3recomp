@@ -121,11 +121,11 @@ typedef struct rsx_spv_vertex_layout {
     u32 vertex_base;
     u32 instance_base;
     u32 clip_planes;
-    u32 flags;
+    u32 texture_dims;
     u32 transform_branch_bits;
     float point_size;
     float point_scale;
-    u32 reserved;
+    u32 output_mask;
 } rsx_spv_vertex_layout;
 
 typedef struct rsx_spv_texture_state {
@@ -150,10 +150,11 @@ typedef struct rsx_spv_fragment_state {
     u32 reserved[2];
 } rsx_spv_fragment_state;
 
+#define RSX_SPV_TRANSLATOR_VERSION 2u
+
 typedef struct rsx_spv_vp_key {
     u32 start;
-    u32 output_mask;
-    u32 texture_dims;
+    u32 user_clip;
 } rsx_spv_vp_key;
 
 typedef struct rsx_spv_fp_key {
@@ -174,6 +175,7 @@ typedef struct rsx_spv_fp_info {
     u32 constant_count;
     u32 constant_word[RSX_SPV_FP_MAX_CONSTANTS];
     u32 texture_mask;
+    u32 projective_mask;
     u32 input_mask;
     int depth_export;
     u32 ucode_words;
@@ -192,7 +194,6 @@ int  rsx_spv_vertex(const u32* ucode, const rsx_spv_vp_key* key, rsx_spv_blob* o
 int  rsx_spv_fragment(const u32* ucode, u32 max_words, const rsx_spv_fp_key* key, rsx_spv_blob* out, rsx_spv_fp_info* info);
 int  rsx_spv_fragment_scan(const u32* ucode, u32 max_words, rsx_spv_fp_info* info);
 int  rsx_spv_vertex_reach(const u32* ucode, u32 start, u8* reach);
-int  rsx_spv_vertex_scan(const u32* ucode, u32 start, u32* out_written, u32* out_texmask);
 int  rsx_spv_depth_pack(int d16, rsx_spv_blob* out);
 int  rsx_spv_box_down(rsx_spv_blob* out);
 int  rsx_spv_box_down_vs(rsx_spv_blob* out);
@@ -201,6 +202,8 @@ int  rsx_spv_overlay_vs(rsx_spv_blob* out);
 int  rsx_spv_overlay_fs(rsx_spv_blob* out);
 int  rsx_spv_motion_vectors(rsx_spv_blob* out);
 int  rsx_spv_upscale_alpha(rsx_spv_blob* out);
+int  rsx_spv_upscale_decode(rsx_spv_blob* out);
+int  rsx_spv_upscale_encode(rsx_spv_blob* out);
 int  rsx_spv_rcas_fs(rsx_spv_blob* out);
 
 enum rsx_spv_ssaa_mode {

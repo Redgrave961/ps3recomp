@@ -13,20 +13,10 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace vk {
-
-class shader_cache;
-
-struct compile_guard {
-    compile_guard();
-    ~compile_guard();
-    compile_guard(const compile_guard&) = delete;
-    compile_guard& operator=(const compile_guard&) = delete;
-};
-
-void drop_caches_if_compiling();
 
 struct blend_attachment {
     uint32_t enable;
@@ -61,49 +51,21 @@ struct shader {
     VkPipeline library = VK_NULL_HANDLE;
 };
 
-class pipelines {
+class library_setup {
 public:
-    bool create(vk_device& d, const std::string& cache_dir);
-    void precompile(shader_cache& shaders);
-    VkPipelineLayout layout() const { return m_layout; }
-    VkDescriptorSetLayout buffer_set_layout() const { return m_sets[RSX_SPV_SET_BUFFERS]; }
-    VkPipeline get(const pipeline_key& key, const shader& vs, const shader& fs, bool sync = false);
+    bool create_setup(vk_device& d);
+    void destroy_setup();
+    VkPipeline library(VkShaderModule module, VkShaderStageFlagBits stage, bool capture, VkPipelineBinaryKHR binary, bool cached_only) const;
+    uint64_t features() const { return m_features; }
+    bool lost() const { return m_lost.load(std::memory_order_relaxed); }
     bool fast_link() const { return m_libraries; }
-    bool dynamic_blend() const { return m_dynamic_blend; }
-    bool dynamic_polygon_mode() const { return m_dynamic_polygon; }
-    bool dynamic_depth_clamp() const { return m_dynamic_clamp; }
-    bool dynamic_depth_clip() const { return m_dynamic_clip; }
-    bool dynamic_logic() const { return m_dynamic_logic; }
-    pipeline_key normalize(const pipeline_key& key) const;
 
-    bool shader_library(shader& s, VkShaderStageFlagBits stage);
-    void work(std::function<void()> task, bool urgent);
-    void record_vertex(const uint32_t* program, const rsx_spv_vp_key& key);
-    void record_fragment(const uint32_t* ucode, uint32_t words, const rsx_spv_fp_key& key);
-
-private:
-    struct entry {
-        std::atomic<VkPipeline> pipe{ VK_NULL_HANDLE };
-        std::atomic<bool> done{ false };
-        VkPipeline fast = VK_NULL_HANDLE;
-    };
-
-    void worker(bool urgent_only);
-    void open_db();
-    bool usable(const pipeline_key& k) const;
-    void record(char type, const void* a, size_t an, const void* b, size_t bn);
-    VkPipeline create_pipeline(const VkGraphicsPipelineCreateInfo& pi) const;
-    VkPipeline monolithic(const pipeline_key& k, const shader& vs, const shader& fs) const;
-    VkPipeline link(const pipeline_key& k, const shader& vs, const shader& fs, bool optimized);
-    VkPipeline output_library(const pipeline_key& k);
-    void build_output_libraries();
-    VkPipeline input_library(uint32_t topology_class);
-    void fill_output(const pipeline_key& k, VkPipelineColorBlendStateCreateInfo& cb, VkPipelineColorBlendAttachmentState* att,
-                     VkPipelineRenderingCreateInfo& ri, VkFormat* formats) const;
-    void fill_raster(const pipeline_key& k, VkPipelineRasterizationStateCreateInfo& rs, VkPipelineRasterizationDepthClipStateCreateInfoEXT& clip,
-                     VkPipelineRasterizationProvokingVertexStateCreateInfoEXT& prov) const;
+protected:
+    VkPipeline create_pipeline(VkGraphicsPipelineCreateInfo pi, bool cached_only = false) const;
 
     vk_device* m_d = nullptr;
+    mutable std::atomic<bool> m_lost{ false };
+    uint64_t m_features = 0;
     VkDescriptorSetLayout m_sets[2] = {};
     VkPipelineLayout m_layout = VK_NULL_HANDLE;
     std::vector<VkDynamicState> m_dynamic;
@@ -113,6 +75,43 @@ private:
     bool m_dynamic_clamp = false;
     bool m_dynamic_clip = false;
     bool m_dynamic_logic = false;
+};
+
+class pipelines : public library_setup {
+public:
+    bool create(vk_device& d, const std::string& cache_dir);
+    VkPipelineLayout layout() const { return m_layout; }
+    VkDescriptorSetLayout buffer_set_layout() const { return m_sets[RSX_SPV_SET_BUFFERS]; }
+    VkPipeline get(const pipeline_key& key, const shader& vs, const shader& fs, bool sync = false);
+    bool dynamic_blend() const { return m_dynamic_blend; }
+    bool dynamic_polygon_mode() const { return m_dynamic_polygon; }
+    bool dynamic_depth_clamp() const { return m_dynamic_clamp; }
+    bool dynamic_depth_clip() const { return m_dynamic_clip; }
+    bool dynamic_logic() const { return m_dynamic_logic; }
+    pipeline_key normalize(const pipeline_key& key) const;
+
+    bool shader_library(shader& s, VkShaderStageFlagBits stage, VkPipelineBinaryKHR binary, bool cached_only);
+    void work(std::function<void()> task, bool urgent);
+
+private:
+    struct entry {
+        std::atomic<VkPipeline> pipe{ VK_NULL_HANDLE };
+        std::atomic<bool> done{ false };
+        VkPipeline fast = VK_NULL_HANDLE;
+    };
+
+    void worker(bool urgent_only);
+    void open_index();
+    void remember(uint64_t key);
+    VkPipeline monolithic(const pipeline_key& k, const shader& vs, const shader& fs, bool cached_only) const;
+    VkPipeline link(const pipeline_key& k, const shader& vs, const shader& fs, bool optimized, bool cached_only = false);
+    VkPipeline output_library(const pipeline_key& k);
+    void build_output_libraries();
+    VkPipeline input_library(uint32_t topology_class);
+    void fill_output(const pipeline_key& k, VkPipelineColorBlendStateCreateInfo& cb, VkPipelineColorBlendAttachmentState* att,
+                     VkPipelineRenderingCreateInfo& ri, VkFormat* formats) const;
+    void fill_raster(const pipeline_key& k, VkPipelineRasterizationStateCreateInfo& rs, VkPipelineRasterizationDepthClipStateCreateInfoEXT& clip,
+                     VkPipelineRasterizationProvokingVertexStateCreateInfoEXT& prov) const;
 
     struct l1_slot {
         pipeline_key key{};
@@ -129,9 +128,10 @@ private:
     flat_map<pipeline_key, VkPipeline> m_output;
     VkPipeline m_input[3] = {};
 
-    std::mutex m_db_lock;
-    std::string m_db_path;
-    FILE* m_db = nullptr;
+    std::mutex m_index_lock;
+    std::string m_index_path;
+    FILE* m_index = nullptr;
+    std::unordered_set<uint64_t> m_known;
 
     std::mutex m_work_lock;
     std::condition_variable m_work_cv;

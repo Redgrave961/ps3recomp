@@ -117,6 +117,30 @@ VkPipeline pass_pipeline(vk_device& d, VkPipelineLayout layout, VkShaderModule v
     return vk_create_pipeline(d, gi, pipe) == VK_SUCCESS ? pipe : VK_NULL_HANDLE;
 }
 
+bool overlay_pipelines(vk_device& d, VkPipelineLayout layout, VkPipeline (&out)[std::size(k_present_formats)])
+{
+    const VkShaderModule vs = shader_module(d.dev, rsx_spv_overlay_vs);
+    const VkShaderModule fs = shader_module(d.dev, rsx_spv_overlay_fs);
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.blendEnable = VK_TRUE;
+    ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.colorBlendOp = VK_BLEND_OP_ADD;
+    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.alphaBlendOp = VK_BLEND_OP_ADD;
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    pass_state state;
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    state.blend = &ba;
+    for (size_t i = 0; i < std::size(k_present_formats); i++)
+        if (format_has(d.gpu, k_present_formats[i], VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT))
+            out[i] = pass_pipeline(d, layout, vs, fs, k_present_formats[i], state);
+    if (vs) vkDestroyShaderModule(d.dev, vs, nullptr);
+    if (fs) vkDestroyShaderModule(d.dev, fs, nullptr);
+    return vs && fs;
+}
+
 bool pass_image_create(vk_device& d, pass_image& img, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage,
                        VkImageAspectFlags view_aspect)
 {
@@ -200,9 +224,7 @@ void push_images(VkCommandBuffer cmd, VkPipelineBindPoint bind, VkPipelineLayout
     vkCmdPushDescriptorSetKHR(cmd, bind, layout, 0, n, w);
 }
 
-void draw_pass(VkCommandBuffer cmd, const pass_target& target, VkPipeline pipe, VkPipelineLayout layout,
-               std::initializer_list<VkDescriptorImageInfo> images, VkShaderStageFlags pc_stages, const void* pc, uint32_t pc_size,
-               uint32_t vertices)
+void begin_pass(VkCommandBuffer cmd, const pass_target& target)
 {
     VkRenderingAttachmentInfo ca{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     ca.imageView = target.view;
@@ -218,12 +240,25 @@ void draw_pass(VkCommandBuffer cmd, const pass_target& target, VkPipeline pipe, 
     const VkRect2D rect = target.viewport.extent.width ? target.viewport : ri.renderArea;
     const VkViewport vp{ (float)rect.offset.x, (float)rect.offset.y, (float)rect.extent.width, (float)rect.extent.height, 0.f, 1.f };
     vkCmdBeginRendering(cmd, &ri);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &rect);
+}
+
+void draw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout layout, std::initializer_list<VkDescriptorImageInfo> images, VkShaderStageFlags pc_stages,
+          const void* pc, uint32_t pc_size, uint32_t vertices)
+{
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     push_images(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, images);
     vkCmdPushConstants(cmd, layout, pc_stages, 0, pc_size, pc);
     vkCmdDraw(cmd, vertices, 1, 0, 0);
+}
+
+void draw_pass(VkCommandBuffer cmd, const pass_target& target, VkPipeline pipe, VkPipelineLayout layout,
+               std::initializer_list<VkDescriptorImageInfo> images, VkShaderStageFlags pc_stages, const void* pc, uint32_t pc_size,
+               uint32_t vertices)
+{
+    begin_pass(cmd, target);
+    draw(cmd, pipe, layout, images, pc_stages, pc, pc_size, vertices);
     vkCmdEndRendering(cmd);
 }
 

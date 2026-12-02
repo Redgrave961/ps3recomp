@@ -375,17 +375,17 @@ bool renderer::upload_vertices(const rsx::draw_clause& clause, u32 first, u32 co
     layout.instance_base = 0;
     const u32 ucp = r(rsx::M_USER_CLIP_PLANE_CONTROL);
     u32 planes = 0;
-    if (__builtin_expect(ucp != 0u, 0)) {
-        for (u32 i = 0; i < 6; i++) {
-            const u32 op = (ucp >> (i * 4u)) & 0xFu;
-            const u32 enc = op == 1u ? (u32)RSX_SPV_CLIP_LT : op == 2u ? (u32)RSX_SPV_CLIP_GE : (u32)RSX_SPV_CLIP_DISABLED;
-            planes |= enc << (i * 2u);
-        }
+    for (u32 i = 0; i < 6; i++) {
+        const u32 op = (ucp >> (i * 4u)) & 0xFu;
+        const u32 enc = op == 1u ? (u32)RSX_SPV_CLIP_LT : op == 2u ? (u32)RSX_SPV_CLIP_GE : (u32)RSX_SPV_CLIP_DISABLED;
+        planes |= enc << (i * 2u);
     }
     layout.clip_planes = planes;
+    layout.texture_dims = m_vertex_dims;
     layout.transform_branch_bits = r(rsx::M_TRANSFORM_BRANCH_BITS);
     layout.point_size = f(rsx::M_POINT_SIZE);
     layout.point_scale = m_fb.scale.iso().value();
+    layout.output_mask = r(rsx::M_VERTEX_ATTRIB_OUTPUT_MASK);
 
     return upload(m_layout_upload, &layout, sizeof layout, layout_info);
 }
@@ -532,19 +532,12 @@ bool renderer::draw_setup()
     if (tex_dirty & rsx::D_VERTEX_TEXTURES) {
         u32 mask = (dirty_tex >> rsx::TEXTURES) & 0xFu;
         dirty_tex &= ~(0xFu << rsx::TEXTURES);
-        if (mask) {
-            u32 vdims = m_vertex_dims;
-            while (mask) {
-                const u32 u = (u32)__builtin_ctz(mask);
-                mask &= mask - 1u;
-                describe_units(rsx::TEXTURES + u, rsx::TEXTURES + u + 1u);
-                const u32 shift = u * 2u;
-                vdims = (vdims & ~(3u << shift)) | (texture_dims(m_units[rsx::TEXTURES + u].desc, m_units[rsx::TEXTURES + u].valid) << shift);
-            }
-            if (vdims != m_vertex_dims) {
-                m_vertex_dims = vdims;
-                dirty |= rsx::D_VERTEX_PROGRAM;
-            }
+        while (mask) {
+            const u32 u = (u32)__builtin_ctz(mask);
+            mask &= mask - 1u;
+            describe_units(rsx::TEXTURES + u, rsx::TEXTURES + u + 1u);
+            const u32 shift = u * 2u;
+            m_vertex_dims = (m_vertex_dims & ~(3u << shift)) | (texture_dims(m_units[rsx::TEXTURES + u].desc, m_units[rsx::TEXTURES + u].valid) << shift);
         }
     }
     dirty &= ~(rsx::D_TEXTURES | rsx::D_VERTEX_TEXTURES);
@@ -564,10 +557,8 @@ bool renderer::draw_setup()
             hs.start = key.start;
             hs.hash = program_hash;
         }
-        key.output_mask = r(rsx::M_VERTEX_ATTRIB_OUTPUT_MASK);
-        key.texture_dims = m_vertex_dims;
-
-        const u32 vp_i = ((((u32)(program_hash ^ (program_hash >> 32)) ^ key.output_mask ^ (key.start * 31u)) * 0x9E3779B1u) >> 26) & 63u;
+        key.user_clip = (r(rsx::M_VERTEX_ATTRIB_OUTPUT_MASK) & (0x3Fu * RSX_SPV_VPOUT_UC0)) && r(rsx::M_USER_CLIP_PLANE_CONTROL) != 0u;
+        const u32 vp_i = ((((u32)(program_hash ^ (program_hash >> 32)) ^ (key.start * 31u)) * 0x9E3779B1u) >> 26) & 63u;
         vp_l1_slot& vl = m_vp_l1[vp_i];
         if (vl.vp && vl.program_hash == program_hash && !std::memcmp(&vl.key, &key, sizeof key)) {
             m_vp = vl.vp;

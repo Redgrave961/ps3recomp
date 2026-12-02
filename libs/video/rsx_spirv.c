@@ -10,8 +10,9 @@ _Static_assert(offsetof(rsx_spv_vertex_layout, scale_offset) == 256, "rsx_spv_ve
 _Static_assert(offsetof(rsx_spv_vertex_layout, vertex_base) == 320, "rsx_spv_vertex_layout.vertex_base");
 _Static_assert(offsetof(rsx_spv_vertex_layout, instance_base) == 324, "rsx_spv_vertex_layout.instance_base");
 _Static_assert(offsetof(rsx_spv_vertex_layout, clip_planes) == 328, "rsx_spv_vertex_layout.clip_planes");
-_Static_assert(offsetof(rsx_spv_vertex_layout, flags) == 332, "rsx_spv_vertex_layout.flags");
+_Static_assert(offsetof(rsx_spv_vertex_layout, texture_dims) == 332, "rsx_spv_vertex_layout.texture_dims");
 _Static_assert(offsetof(rsx_spv_vertex_layout, transform_branch_bits) == 336, "rsx_spv_vertex_layout.transform_branch_bits");
+_Static_assert(offsetof(rsx_spv_vertex_layout, output_mask) == 348, "rsx_spv_vertex_layout.output_mask");
 _Static_assert(sizeof(rsx_spv_texture_state) == 32, "rsx_spv_texture_state layout");
 _Static_assert(offsetof(rsx_spv_texture_state, bias) == 16, "rsx_spv_texture_state.bias");
 _Static_assert(offsetof(rsx_spv_fragment_state, fog_param) == 16, "rsx_spv_fragment_state.fog_param");
@@ -620,7 +621,7 @@ typedef struct vpc {
     u32 ubo_l;
     u32 ssbo;
     u32 vidx;
-    u32 vtex[4];
+    u32 vtex[4][3];
     u32 fetchfn;
     u32 pcv, spv_, stk;
     u32 written;
@@ -768,19 +769,6 @@ static void vp_prescan(vpc* c)
     if (c->indexed_in) c->inputs = 0xFFFFu;
 }
 
-int rsx_spv_vertex_scan(const u32* ucode, u32 start, u32* out_written, u32* out_texmask)
-{
-    if (!ucode || start >= VP_SLOTS) return -1;
-    vpc c;
-    memset(&c, 0, sizeof c);
-    c.uc = ucode;
-    vp_walk(&c, start);
-    vp_prescan(&c);
-    if (out_written) *out_written = (c.written & 1u) ? c.written : 0u;
-    if (out_texmask) *out_texmask = (c.written & 1u) ? c.texmask : 0u;
-    return 0;
-}
-
 static u32 vp_rvar(vpc* c, u32 n)
 {
     if (!c->r[n]) c->r[n] = gvar(c->s, tv4(c->s), SC_Private, cvs(c->s, 0.0f));
@@ -814,9 +802,9 @@ static u32 vp_layout(vpc* c)
     deco1(s, au, DEC_ArrayStride, 16);
     deco1(s, as, DEC_ArrayStride, 16);
     u32 u = tu(s);
-    u32 st_ = intern(s, OpTypeStruct, 0, (const u32[]){ au, as, u, u, u, u, u, tf(s), tf(s) }, 9, 1);
-    static const u32 offs[9] = { 0, 256, 320, 324, 328, 332, 336, 340, 344 };
-    for (u32 m = 0; m < 9; m++) mdeco(s, st_, m, DEC_Offset, offs[m]);
+    u32 st_ = intern(s, OpTypeStruct, 0, (const u32[]){ au, as, u, u, u, u, u, tf(s), tf(s), u }, 10, 1);
+    static const u32 offs[10] = { 0, 256, 320, 324, 328, 332, 336, 340, 344, 348 };
+    for (u32 m = 0; m < 10; m++) mdeco(s, st_, m, DEC_Offset, offs[m]);
     deco(s, st_, DEC_Block);
     c->ubo_l = gvar(s, st_, SC_Uniform, 0);
     deco1(s, c->ubo_l, DEC_DescriptorSet, RSX_SPV_SET_BUFFERS);
@@ -1253,15 +1241,35 @@ static void vp_write(vpc* c, const vpi* i, int is_sca, u32 val, u32 condv)
     if (wcc) vp_store(c, vp_ccvar(c, bf(i->d0, 25, 1)), tv4(s), val, mask, condv);
 }
 
+static u32 vp_txl_dim(vpc* c, u32 unit, u32 dim, u32 is1d, u32 s0)
+{
+    spv* s = c->s;
+    u32* var = &c->vtex[unit][dim - 1u];
+    if (!*var) *var = sampler_var(s, dim, 0, RSX_SPV_SET_TEXTURES, RSX_SPV_BIND_VERTEX_TEXTURE0 + unit);
+    u32 img = ld(s, sampler_type(s, dim, 0), *var);
+    u32 coord = coord_for_dim(s, s0, dim, cf(s, 0.5f));
+    if (dim == 1) coord = sel(s, tv2(s), is1d, coord_for_dim(s, s0, 0, cf(s, 0.5f)), coord);
+    return I(s, OpImageSampleExplicitLod, tv4(s), img, coord, IMG_Lod, exf(s, s0, 3));
+}
+
 static u32 vp_txl(vpc* c, const vpi* i, u32 s0)
 {
     spv* s = c->s;
     u32 unit = bf(i->d2, 8, 2);
-    u32 dim = (c->key->texture_dims >> (unit * 2u)) & 3u;
-    if (!c->vtex[unit]) c->vtex[unit] = sampler_var(s, dim, 0, RSX_SPV_SET_TEXTURES, RSX_SPV_BIND_VERTEX_TEXTURE0 + unit);
-    u32 img = ld(s, sampler_type(s, dim, 0), c->vtex[unit]);
-    u32 coord = coord_for_dim(s, s0, dim, cf(s, 0.5f));
-    return I(s, OpImageSampleExplicitLod, tv4(s), img, coord, IMG_Lod, exf(s, s0, 3));
+    u32 dim = uand(s, tu(s), ushr(s, tu(s), vp_layout_u32(c, 5), cu(s, unit * 2u)), cu(s, 3));
+    u32 is1d = I(s, OpIEqual, tbool(s), dim, cu(s, RSX_SPV_TEX_1D));
+    u32 rv = lvar(s, tv4(s));
+    u32 merge = newl(s), l2d = newl(s), lcube = newl(s), l3d = newl(s);
+    V(s, OpSelectionMerge, merge, 0);
+    V(s, OpSwitch, dim, l2d, RSX_SPV_TEX_CUBE, lcube, RSX_SPV_TEX_3D, l3d);
+    const u32 labels[3] = { l2d, lcube, l3d };
+    for (u32 d = 1; d <= 3u; d++) {
+        label(s, labels[d - 1u]);
+        st(s, rv, vp_txl_dim(c, unit, d, is1d, s0));
+        V(s, OpBranch, merge);
+    }
+    label(s, merge);
+    return ld(s, tv4(s), rv);
 }
 
 static u32 vp_ins(vpc* c, u32 pc)
@@ -1427,11 +1435,16 @@ static u32 vp_ins(vpc* c, u32 pc)
     return 0;
 }
 
+static u32 vp_output_on(spv* s, u32 mask, u32 bits)
+{
+    return I(s, OpINotEqual, tbool(s), uand(s, tu(s), mask, cu(s, bits)), cu(s, 0));
+}
+
 static void vp_epilogue(vpc* c)
 {
     spv* s = c->s;
     u32 T4 = tv4(s);
-    u32 mask = c->key->output_mask;
+    u32 mask = vp_layout_u32(c, 9);
     u32 dflt = cv4(s, 0.0f, 0.0f, 0.0f, 1.0f);
     u32 pos = (c->written & 1u) ? ld(s, T4, c->o[0]) : dflt;
     u32 L = vp_layout(c);
@@ -1460,9 +1473,10 @@ static void vp_epilogue(vpc* c)
         deco1(s, ov, DEC_Location, v);
         u32 reg = src_reg[v];
         u32 val = dflt;
-        if ((mask & out_bits[v]) && (c->written & (1u << reg))) {
-            val = ld(s, T4, c->o[reg]);
-            if (v == RSX_SPV_VAR_FOG) val = splat(s, exf(s, val, 0));
+        if (c->written & (1u << reg)) {
+            u32 w = ld(s, T4, c->o[reg]);
+            if (v == RSX_SPV_VAR_FOG) w = splat(s, exf(s, w, 0));
+            val = sel(s, T4, vp_output_on(s, mask, out_bits[v]), w, dflt);
         }
         st(s, ov, val);
     }
@@ -1470,15 +1484,13 @@ static void vp_epilogue(vpc* c)
         u32 ps = gvar(s, tf(s), SC_Output, 0);
         deco1(s, ps, DEC_BuiltIn, BI_PointSize);
         u32 pf = tptr(s, SC_Uniform, tf(s));
-        u32 size = ((mask & RSX_SPV_VPOUT_POINTSIZE) && (c->written & (1u << 6))) ? exf(s, ld(s, T4, c->o[6]), 0)
-                                                                                    : ld(s, tf(s), I(s, OpAccessChain, pf, vp_layout(c), ci(s, 7)));
+        u32 size = ld(s, tf(s), I(s, OpAccessChain, pf, vp_layout(c), ci(s, 7)));
+        if (c->written & (1u << 6)) size = sel(s, tf(s), vp_output_on(s, mask, RSX_SPV_VPOUT_POINTSIZE), exf(s, ld(s, T4, c->o[6]), 0), size);
         st(s, ps, fmul(s, tf(s), size, ld(s, tf(s), I(s, OpAccessChain, pf, vp_layout(c), ci(s, 8)))));
     }
     u32 qual = 0;
-    for (u32 p = 0; p < 6; p++) {
-        u32 reg = p < 3 ? 5u : 6u;
-        if ((mask & (RSX_SPV_VPOUT_UC0 << p)) && (c->written & (1u << reg))) qual |= 1u << p;
-    }
+    for (u32 p = 0; p < 6 && c->key->user_clip; p++)
+        if (c->written & (1u << (p < 3 ? 5u : 6u))) qual |= 1u << p;
     if (qual) {
         u32 arr = tarr(s, tf(s), 6, 0);
         u32 cd = gvar(s, arr, SC_Output, 0);
@@ -1492,7 +1504,7 @@ static void vp_epilogue(vpc* c)
             if (qual & (1u << p)) {
                 u32 comp = exf(s, p < 3 ? r5 : r6, (p % 3u) + 1u);
                 u32 bits = uand(s, tu(s), ushr(s, tu(s), cfg, cu(s, p * 2u)), cu(s, 3));
-                u32 en = I(s, OpINotEqual, tbool(s), bits, cu(s, RSX_SPV_CLIP_DISABLED));
+                u32 en = band(s, I(s, OpINotEqual, tbool(s), bits, cu(s, RSX_SPV_CLIP_DISABLED)), vp_output_on(s, mask, RSX_SPV_VPOUT_UC0 << p));
                 u32 fct = fsub(s, tf(s), I(s, OpConvertUToF, tf(s), bits), cf(s, 1.0f));
                 val = sel(s, tf(s), en, fmul(s, tf(s), comp, fct), cf(s, 0.5f));
             }
@@ -1623,7 +1635,7 @@ int rsx_spv_vertex(const u32* ucode, const rsx_spv_vp_key* key, rsx_spv_blob* ou
     u32 caps[2];
     u32 ncaps = 0;
     caps[ncaps++] = 1;
-    if ((key->output_mask & (0x3Fu * RSX_SPV_VPOUT_UC0)) && (c->written & 0x60u)) caps[ncaps++] = 32;
+    if (key->user_clip && (c->written & 0x60u)) caps[ncaps++] = 32;
     int rc = spv_finish(s, 0, caps, ncaps, mainid, NULL, 0, out);
     if (info) {
         info->instructions = c->count;
@@ -1689,6 +1701,7 @@ typedef struct fpc {
     int depth_write;
     u32 inputs;
     u32 texmask;
+    u32 projmask;
     u32 count;
     u32 words;
     u32 r[64];
@@ -1806,6 +1819,7 @@ static int fp_scan(fpc* c, const u32* ucode, u32 max_words)
                 else c->inputs |= 1u << reg;
             }
             if (fp_is_tex(i.op)) c->texmask |= 1u << bf(i.d, 17, 4);
+            if (i.op == FP_TXP || i.op == FP_TXPBEM) c->projmask |= 1u << bf(i.d, 17, 4);
             if (!bf(i.d, 30, 1)) {
                 u32 m = bf(i.d, 9, 4);
                 u32 reg = bf(i.d, 1, 6);
@@ -1922,6 +1936,7 @@ static void fp_fill_info(const fpc* c, rsx_spv_fp_info* info, int depth_export)
     info->constant_count = c->nconst;
     memcpy(info->constant_word, c->cword, (size_t)c->nconst * sizeof(u32));
     info->texture_mask = c->texmask;
+    info->projective_mask = c->projmask;
     info->input_mask = c->inputs;
     info->depth_export = depth_export;
     info->ucode_words = c->words;
@@ -2410,14 +2425,25 @@ static u32 linear_to_srgb(spv* s, u32 cl)
     return X(s, T4, GL_NClamp, sel(s, T4, lt, low, high), cvs(s, 0.0f), cvs(s, 1.0f));
 }
 
-static u32 sext_norm(spv* s, u32 x, int bits16)
+static u32 unorm_steps(spv* s, u32 x, u32 is16)
 {
-    float scale = bits16 ? 65535.0f : 255.0f;
-    u32 shift = bits16 ? 16u : 24u;
-    u32 ub = I(s, OpConvertFToS, ti4(s), X(s, tv4(s), GL_Floor, X(s, tv4(s), GL_Fma, x, cvs(s, scale), cvs(s, 0.5f))));
-    u32 sh = I(s, OpCompositeConstruct, ti4(s), ci(s, (s32)shift), ci(s, (s32)shift), ci(s, (s32)shift), ci(s, (s32)shift));
+    u32 T4 = tv4(s);
+    return X(s, T4, GL_Floor, X(s, T4, GL_Fma, x, sel(s, T4, is16, cvs(s, 65535.0f), cvs(s, 255.0f)), cvs(s, 0.5f)));
+}
+
+static u32 signed_unit(spv* s, u32 steps, u32 is16)
+{
+    u32 T4 = tv4(s);
+    return sel(s, T4, is16, fdiv(s, T4, steps, cvs(s, 32767.0f)), fdiv(s, T4, steps, cvs(s, 127.0f)));
+}
+
+static u32 sext_norm(spv* s, u32 x, u32 is16)
+{
+    u32 ub = I(s, OpConvertFToS, ti4(s), unorm_steps(s, x, is16));
+    u32 sh = sel(s, ti4(s), is16, I(s, OpCompositeConstruct, ti4(s), ci(s, 16), ci(s, 16), ci(s, 16), ci(s, 16)),
+                      I(s, OpCompositeConstruct, ti4(s), ci(s, 24), ci(s, 24), ci(s, 24), ci(s, 24)));
     u32 ib = I(s, OpShiftRightArithmetic, ti4(s), I(s, OpShiftLeftLogical, ti4(s), ub, sh), sh);
-    return fdiv(s, tv4(s), I(s, OpConvertSToF, tv4(s), ib), cvs(s, bits16 ? 32767.0f : 127.0f));
+    return signed_unit(s, I(s, OpConvertSToF, tv4(s), ib), is16);
 }
 
 static u32 fp_process_texel_body(fpc* c, u32 rgba, u32 ctl, u32 bx2)
@@ -2435,21 +2461,13 @@ static u32 fp_process_texel_body(fpc* c, u32 rgba, u32 ctl, u32 bx2)
     u32 rv = lvar(s, T4);
     st(s, rv, rgba);
     u32 is16 = bitset(s, ctl, 17);
+    u32 is16v = I(s, OpCompositeConstruct, tb4(s), is16, is16, is16, is16);
     u32 sx = bitmask4(s, ctl, RSX_SPV_TEXC_SEXT_SHIFT);
     {
         u32 sm, st_l;
         sel_if(s, I(s, OpINotEqual, tbool(s), uand(s, tu(s), ctl, cu(s, 0xF00u)), cu(s, 0)), &sm, &st_l);
         u32 cur = ld(s, T4, rv);
-        u32 im = newl(s), i16 = newl(s), i8 = newl(s);
-        V(s, OpSelectionMerge, im, 0);
-        V(s, OpBranchConditional, is16, i16, i8);
-        label(s, i16);
-        st(s, rv, sel(s, T4, sx, sext_norm(s, cur, 1), cur));
-        V(s, OpBranch, im);
-        label(s, i8);
-        st(s, rv, sel(s, T4, sx, sext_norm(s, cur, 0), cur));
-        V(s, OpBranch, im);
-        label(s, im);
+        st(s, rv, sel(s, T4, sx, sext_norm(s, cur, is16v), cur));
         sel_end(s, sm);
     }
     u32 nsx = I(s, OpLogicalNot, tb4(s), sx);
@@ -2475,22 +2493,8 @@ static u32 fp_process_texel_body(fpc* c, u32 rgba, u32 ctl, u32 bx2)
         V(s, OpBranch, bm);
         label(s, lnbx);
         {
-            u32 im = newl(s), l16 = newl(s), l8 = newl(s);
-            V(s, OpSelectionMerge, im, 0);
-            V(s, OpBranchConditional, is16, l16, l8);
-            label(s, l16);
-            {
-                u32 e16 = fdiv(s, T4, fsub(s, T4, X(s, T4, GL_Floor, X(s, T4, GL_Fma, cur, cvs(s, 65535.0f), cvs(s, 0.5f))), cvs(s, 32768.0f)), cvs(s, 32767.0f));
-                st(s, rv, sel(s, T4, exm, e16, cur));
-                V(s, OpBranch, im);
-            }
-            label(s, l8);
-            {
-                u32 e8 = fdiv(s, T4, fsub(s, T4, X(s, T4, GL_Floor, X(s, T4, GL_Fma, cur, cvs(s, 255.0f), cvs(s, 0.5f))), cvs(s, 128.0f)), cvs(s, 127.0f));
-                st(s, rv, sel(s, T4, exm, e8, cur));
-                V(s, OpBranch, im);
-            }
-            label(s, im);
+            u32 centred = fsub(s, T4, unorm_steps(s, cur, is16v), sel(s, T4, is16v, cvs(s, 32768.0f), cvs(s, 128.0f)));
+            st(s, rv, sel(s, T4, exm, signed_unit(s, centred, is16v), cur));
             V(s, OpBranch, bm);
         }
         label(s, bm);
@@ -3518,6 +3522,56 @@ int rsx_spv_upscale_alpha(rsx_spv_blob* out)
     fn_end(s);
     const u32 caps[1] = { 1 };
     return spv_finish(s, 5, caps, 1, mainid, NULL, 0, out);
+}
+
+static int upscale_transfer(rsx_spv_blob* out, int encode)
+{
+    spv* s = spv_begin();
+    if (!s) return -1;
+    u32 mainid = newl(s);
+    u32 src = sampler_var(s, 1, 0, 0, 0);
+    const u32 fimg = intern(s, OpTypeImage, 0, (const u32[]){ tf(s), 1, 0, 0, 0, 1, 0 }, 7, 0);
+    const u32 oimg = intern(s, OpTypeImage, 0, (const u32[]){ tf(s), 1, 0, 0, 0, 2, 0 }, 7, 0);
+    u32 dst = gvar(s, oimg, SC_UniformConstant, 0);
+    deco1(s, dst, DEC_DescriptorSet, 0);
+    deco1(s, dst, DEC_Binding, 1);
+    u32 pst = intern(s, OpTypeStruct, 0, (const u32[]){ tu(s), tu(s) }, 2, 1);
+    mdeco(s, pst, 0, DEC_Offset, 0);
+    mdeco(s, pst, 1, DEC_Offset, 4);
+    deco(s, pst, DEC_Block);
+    u32 push = gvar(s, pst, SC_PushConstant, 0);
+    u32 tu3 = tvec(s, tu(s), 3);
+    u32 gvarid = gvar(s, tu3, SC_Input, 0);
+    deco1(s, gvarid, DEC_BuiltIn, BI_GlobalInvocationId);
+
+    fn_begin(s, mainid);
+    u32 gid = ld(s, tu3, gvarid);
+    u32 x = ex(s, tu(s), gid, 0), y = ex(s, tu(s), gid, 1);
+    u32 pu = tptr(s, SC_PushConstant, tu(s));
+    u32 w = ld(s, tu(s), I(s, OpAccessChain, pu, push, ci(s, 0)));
+    u32 h = ld(s, tu(s), I(s, OpAccessChain, pu, push, ci(s, 1)));
+    u32 merge, then_l;
+    sel_if(s, band(s, I(s, OpULessThan, tbool(s), x, w), I(s, OpULessThan, tbool(s), y, h)), &merge, &then_l);
+    u32 coord = I(s, OpCompositeConstruct, tvec(s, ti(s), 2), bc(s, ti(s), x), bc(s, ti(s), y));
+    u32 c = I(s, OpImageFetch, tv4(s), I(s, OpImage, fimg, ld(s, sampler_type(s, 1, 0), src)), coord, IMG_Lod, ci(s, 0));
+    u32 t = encode ? linear_to_srgb(s, c) : srgb_to_linear(s, c);
+    u32 o = I(s, OpCompositeConstruct, tv4(s), ex(s, tf(s), t, 0), ex(s, tf(s), t, 1), ex(s, tf(s), t, 2), ex(s, tf(s), c, 3));
+    V(s, OpImageWrite, ld(s, oimg, dst), coord, o);
+    sel_end(s, merge);
+    sb_ins(s, BODY(s), OpReturn, k_none, 0);
+    fn_end(s);
+    const u32 caps[2] = { 1, 56 };
+    return spv_finish(s, 5, caps, 2, mainid, NULL, 0, out);
+}
+
+int rsx_spv_upscale_decode(rsx_spv_blob* out)
+{
+    return upscale_transfer(out, 0);
+}
+
+int rsx_spv_upscale_encode(rsx_spv_blob* out)
+{
+    return upscale_transfer(out, 1);
 }
 
 static u32 nmin3(spv* s, u32 ty, u32 a, u32 b, u32 c) { return X(s, ty, GL_NMin, a, X(s, ty, GL_NMin, b, c)); }

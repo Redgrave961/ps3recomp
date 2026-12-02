@@ -11,6 +11,8 @@
 #include "vk_rcas.h"
 #include "vk_smaa.h"
 #include "vk_trophy_toast.h"
+#include "vk_prepare_screen.h"
+#include "vk_shader_compiler.h"
 #include "../../input/pad_bindings.h"
 #include "../../system/sysPrxForUser.h"
 #include "ps3emu/thread_name.h"
@@ -155,6 +157,11 @@ struct state {
     vk::smaa smaa;
     vk::rcas rcas;
     vk::trophy_toast toast;
+    vk::prepare_screen screen;
+    std::atomic<bool> screen_shown{ false };
+    uint32_t prompt_event_type = 0;
+    bool prompt_active = false;
+    std::vector<SDL_Gamepad*> prompt_pads;
 
     slot slots[k_slots];
     std::atomic<uint64_t> fit{ 0 };
@@ -251,7 +258,6 @@ void mark(const char* what)
 
 void device_failed(VkResult result, const char* call)
 {
-    vk::drop_caches_if_compiling();
     std::call_once(g.failed_once, [&] {
         g.failed_call = call;
         g.failure.store(result, std::memory_order_release);
@@ -449,7 +455,7 @@ VkPresentModeKHR pick_mode()
     std::vector<VkPresentModeKHR> list(n);
     vkGetPhysicalDeviceSurfacePresentModesKHR(g.d.gpu, g.surface, &n, list.data());
     auto has = [&](VkPresentModeKHR m) { return std::find(list.begin(), list.end(), m) != list.end(); };
-    if (!g.free_flips) return VK_PRESENT_MODE_FIFO_KHR;
+    if (!g.free_flips || g.screen_shown) return VK_PRESENT_MODE_FIFO_KHR;
     if (uncapped() && has(VK_PRESENT_MODE_IMMEDIATE_KHR)) return VK_PRESENT_MODE_IMMEDIATE_KHR;
     const bool latest = g.d.caps.fifo_latest_ready && has(VK_PRESENT_MODE_FIFO_LATEST_READY_KHR);
     if (g.pace.locked && latest) return VK_PRESENT_MODE_FIFO_LATEST_READY_KHR;
@@ -675,6 +681,14 @@ bool presenter_build()
     g.smaa.create(g.d);
     g.rcas.create(g.d);
     g.toast.create(g.d);
+    g.screen.create(g.d, [] {
+        const bool shown = g.screen.active();
+        {
+            std::lock_guard<std::mutex> hold(g.queue_lock);
+            if (g.screen_shown.exchange(shown) != shown) g.replan = true;
+        }
+        g.queue_cv.notify_one();
+    });
     return true;
 }
 
@@ -801,7 +815,28 @@ void record_present(VkCommandBuffer cmd, const slot& s, VkImage target, VkImageV
     }
     if (!g.toast.record(cmd, target, target_view, out, g.sc.format.format)) {
         b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        b.dstAccessMask = 0;
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        barrier_one(cmd, b);
+    }
+    vk_must(g.d, vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+}
+
+void record_screen(VkCommandBuffer cmd, VkImage target, VkImageView target_view)
+{
+    VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vk_must(g.d, vkBeginCommandBuffer(cmd, &bi), "vkBeginCommandBuffer");
+    if (!g.screen.record(cmd, target, target_view, g.sc.extent, g.sc.format.format)) {
+        VkImageMemoryBarrier2 b = to_transfer_dst(target, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT);
+        barrier_one(cmd, b);
+        const VkClearColorValue black{};
+        const VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
         b.dstAccessMask = 0;
         b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
@@ -838,7 +873,7 @@ void await_present()
     if (w >= VK_SUCCESS && w != VK_TIMEOUT && done - start > 100000u) pace_sample(g.pll, g.pll_gen, done);
 }
 
-bool present_image(slot& s)
+bool present_image(slot* s)
 {
     if (!g.sc.handle || !g.sc.extent.width || !g.sc.extent.height) return false;
     present_frame& f = g.frames[g.frame_index];
@@ -852,14 +887,15 @@ bool present_image(slot& s)
     }
     if (a == VK_SUBOPTIMAL_KHR) note_suboptimal();
     vk_must(g.d, vkResetCommandPool(g.d.dev, f.pool, 0), "vkResetCommandPool");
-    record_present(f.cmd, s, g.sc.images[index], g.sc.views[index]);
+    if (s) record_present(f.cmd, *s, g.sc.images[index], g.sc.views[index]);
+    else record_screen(f.cmd, g.sc.images[index], g.sc.views[index]);
 
     const uint64_t value = g.presented.load() + 1u;
     VkSemaphoreSubmitInfo waits[2] = { { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO }, { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO } };
     waits[0].semaphore = f.acquired;
-    waits[0].stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    waits[0].stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     waits[1].semaphore = g.timeline;
-    waits[1].value = s.rendered;
+    waits[1].value = s ? s->rendered : 0u;
     waits[1].stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     VkSemaphoreSubmitInfo signals[2] = { { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO }, { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO } };
     signals[0].semaphore = g.sc.ready[index];
@@ -870,7 +906,7 @@ bool present_image(slot& s)
     VkCommandBufferSubmitInfo cb{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
     cb.commandBuffer = f.cmd;
     VkSubmitInfo2 si{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-    si.waitSemaphoreInfoCount = 2;
+    si.waitSemaphoreInfoCount = s ? 2u : 1u;
     si.pWaitSemaphoreInfos = waits;
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cb;
@@ -931,7 +967,7 @@ bool present_image(slot& s)
     }
     g.presented = value;
     f.done = value;
-    s.released.store(value, std::memory_order_release);
+    if (s) s->released.store(value, std::memory_order_release);
     g.frame_index = (g.frame_index + 1u) % k_present_frames;
     if (r == VK_SUBOPTIMAL_KHR) note_suboptimal();
     else if (r != VK_SUCCESS) swapchain_failed(r, "vkQueuePresentKHR");
@@ -948,7 +984,7 @@ void present_main()
 {
     ps3_thread_name("vk present");
     uint64_t seen = 0;
-    bool stale = true, rebuilt = false;
+    bool stale = true, rebuilt = false, screen_resources = false;
     uint32_t failures = 0;
     std::chrono::steady_clock::time_point retry{};
     for (;;) {
@@ -956,7 +992,7 @@ void present_main()
         uint64_t tick;
         {
             std::unique_lock<std::mutex> hold(g.queue_lock);
-            const auto woken = [&] { return g.tick != seen || g.resized.load() || g.display_changed.load() || g.replan.load(); };
+            const auto woken = [&] { return g.tick != seen || g.resized.load() || g.display_changed.load() || g.replan.load() || g.screen.needs_frame(); };
             if (stale) g.queue_cv.wait_until(hold, retry, woken);
             else g.queue_cv.wait(hold, woken);
             tick = g.tick;
@@ -983,6 +1019,18 @@ void present_main()
                 failures++;
             }
         }
+        if (g.screen.active()) {
+            if (!stale && (rebuilt || g.screen.needs_frame()) && present_image(nullptr)) {
+                rebuilt = false;
+                screen_resources = true;
+            }
+            continue;
+        }
+        if (screen_resources) {
+            timeline_wait(g.present_timeline, g.presented.load());
+            g.screen.release_resources();
+            screen_resources = false;
+        }
         if (tick == seen && !rebuilt) continue;
         seen = tick;
         int pick = -1;
@@ -998,7 +1046,7 @@ void present_main()
         }
         if (pick < 0) continue;
         rebuilt = false;
-        present_image(g.slots[pick]);
+        present_image(&g.slots[pick]);
     }
 }
 
@@ -1066,7 +1114,7 @@ bool vulkan_open()
         std::fprintf(stderr, "[vk] surface creation failed\n");
         return false;
     }
-    if (!vk_device_create(g.d, g.surface, [](VkPhysicalDevice gpu) { return vk::ngx_vulkan_extensions(g.d.instance, gpu, g.cache_dir); })) return false;
+    if (!vk_device_create(g.d, g.surface, [](VkPhysicalDevice gpu) { return vk::ngx_vulkan_extensions(g.d.instance, gpu, g.cache_dir); }, false)) return false;
     mark("device");
     if (!presenter_build()) return false;
     mark("renderer");
@@ -1136,6 +1184,57 @@ void update_hidden()
     rsx_core_set_hidden_refresh(hidden ? std::max(1u, (u32)std::lround(g.refresh.load())) : 0u);
 }
 
+bool prompt_event(const SDL_Event& e)
+{
+    using input = vk::prepare_screen::input;
+    const float density = SDL_GetWindowPixelDensity(g.window);
+    switch (e.type) {
+    case SDL_EVENT_KEY_DOWN:
+        if (e.key.key == SDLK_LEFT || e.key.key == SDLK_A) g.screen.handle(input::left);
+        else if (e.key.key == SDLK_RIGHT || e.key.key == SDLK_D) g.screen.handle(input::right);
+        else if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER || e.key.key == SDLK_SPACE) g.screen.handle(input::confirm);
+        else return false;
+        return true;
+    case SDL_EVENT_GAMEPAD_ADDED:
+        if (SDL_Gamepad* pad = SDL_OpenGamepad(e.gdevice.which)) g.prompt_pads.push_back(pad);
+        return true;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) g.screen.handle(input::left);
+        else if (e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) g.screen.handle(input::right);
+        else if (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) g.screen.handle(input::confirm);
+        return true;
+    case SDL_EVENT_MOUSE_MOTION:
+        g.screen.handle(input::pointer_move, e.motion.x * density, e.motion.y * density);
+        return true;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (e.button.button == SDL_BUTTON_LEFT) g.screen.handle(input::pointer_press, e.button.x * density, e.button.y * density);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void prompt_input(bool on)
+{
+    if (on == g.prompt_active) return;
+    g.prompt_active = on;
+    if (!on) {
+        SDL_HideCursor();
+        for (SDL_Gamepad* pad : g.prompt_pads) SDL_CloseGamepad(pad);
+        g.prompt_pads.clear();
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        return;
+    }
+    SDL_ShowCursor();
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) return;
+    int count = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
+        for (int i = 0; i < count; i++)
+            if (SDL_Gamepad* pad = SDL_OpenGamepad(ids[i])) g.prompt_pads.push_back(pad);
+        SDL_free(ids);
+    }
+}
+
 void window_main()
 {
     ps3_thread_name("vk window");
@@ -1168,6 +1267,7 @@ void window_main()
         }
     }
     if (!ok) start_failed();
+    g.prompt_event_type = SDL_RegisterEvents(1);
     std::thread(present_main).detach();
 #ifdef _WIN32
     if (!g.d.caps.present_wait)
@@ -1182,7 +1282,7 @@ void window_main()
     bool relative = false;
     for (;;) {
         const bool got = SDL_WaitEventTimeout(&e, 50);
-        const bool look = (SDL_GetWindowFlags(g.window) & SDL_WINDOW_INPUT_FOCUS) && !pad_menu_active();
+        const bool look = (SDL_GetWindowFlags(g.window) & SDL_WINDOW_INPUT_FOCUS) && !pad_menu_active() && !g.prompt_active;
         if (look != relative) {
             relative = look;
             SDL_SetWindowRelativeMouseMode(g.window, look);
@@ -1190,6 +1290,11 @@ void window_main()
             g.mouse_dx = g.mouse_dy = 0.f;
         }
         if (!got) continue;
+        if (e.type == g.prompt_event_type) {
+            prompt_input(g.screen.prompting());
+            continue;
+        }
+        if (g.prompt_active && prompt_event(e)) continue;
         if (e.type == SDL_EVENT_MOUSE_MOTION) {
             std::lock_guard<std::mutex> hold(g.mouse_lock);
             g.mouse_travel += std::fabs(e.motion.xrel) + std::fabs(e.motion.yrel);
@@ -1675,11 +1780,6 @@ extern "C" int rsx_vk_upscale_next(void)
     return g.upscale_next.load(std::memory_order_acquire) ? 1 : 0;
 }
 
-extern "C" void rsx_vk_on_crash(void)
-{
-    vk::drop_caches_if_compiling();
-}
-
 extern "C" int rsx_vk_upscaler_caps(void)
 {
     return g.r.upscaler_caps();
@@ -1799,4 +1899,69 @@ extern "C" void rsx_vk_set_frame_rate(int free_flips, u32 hz)
         g.replan = true;
     }
     g.queue_cv.notify_one();
+}
+
+extern "C" int rsx_vk_prepare_needed(uint64_t content)
+{
+    vk_open(nullptr);
+    if (g.failure.load() != VK_SUCCESS || !g.screen.ready() || !g.r.can_prepare()) {
+        std::fprintf(stderr, "[vk] shader prepare unavailable\n");
+        return 0;
+    }
+    const bool prepared = g.r.load_prepared(content);
+    std::fprintf(stderr, prepared ? "[vk] using prepared shaders\n" : "[vk] shaders not prepared\n");
+    return !prepared;
+}
+
+extern "C" int rsx_vk_prepare_prompt(const uint8_t* rgba, u32 width, u32 height)
+{
+    if (rgba && width && height) g.screen.set_backdrop(rgba, width, height);
+    g.screen.show_prompt();
+    SDL_Event e{};
+    e.type = g.prompt_event_type;
+    SDL_PushEvent(&e);
+    const int choice = g.screen.wait_choice();
+    SDL_PushEvent(&e);
+    return choice;
+}
+
+extern "C" rsx_vk_shader_compiler* rsx_vk_compiler_open(void)
+{
+    g.screen.show_reading(0, 0);
+    auto c = std::make_unique<vk::shader_compiler>();
+    if (!c->open(g.cache_dir, [](uint32_t done, uint32_t total) { g.screen.show_progress(done, total); })) {
+        std::fprintf(stderr, "[vk] could not start the shader compiler\n");
+        return nullptr;
+    }
+    return reinterpret_cast<rsx_vk_shader_compiler*>(c.release());
+}
+
+extern "C" void rsx_vk_compiler_fragment(rsx_vk_shader_compiler* c, const u32* words, u32 count, u32 control, u32 cube_units, u32 targets, int global)
+{
+    reinterpret_cast<vk::shader_compiler*>(c)->fragment(words, count, control, cube_units, targets, global != 0);
+}
+
+extern "C" void rsx_vk_compiler_vertex(rsx_vk_shader_compiler* c, const u32* words, u32 count)
+{
+    reinterpret_cast<vk::shader_compiler*>(c)->vertex(words, count);
+}
+
+extern "C" void rsx_vk_compiler_read(uint64_t done, uint64_t total)
+{
+    g.screen.show_reading(done, total);
+}
+
+extern "C" void rsx_vk_compiler_scanned(rsx_vk_shader_compiler* c)
+{
+    reinterpret_cast<vk::shader_compiler*>(c)->scanned();
+}
+
+extern "C" void rsx_vk_compiler_close(rsx_vk_shader_compiler* c, uint64_t content)
+{
+    if (c) {
+        std::unique_ptr<vk::shader_compiler> owned(reinterpret_cast<vk::shader_compiler*>(c));
+        owned->close(content);
+    }
+    g.r.load_prepared(content);
+    g.screen.hide();
 }

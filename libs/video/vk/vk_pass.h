@@ -5,6 +5,7 @@
 #include "../rsx_spirv.h"
 
 #include <initializer_list>
+#include <iterator>
 
 namespace vk {
 
@@ -50,6 +51,7 @@ template <class Build> bool compute_pipeline(vk_device& d, VkPipelineLayout layo
 }
 
 VkPipeline pass_pipeline(vk_device& d, VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs, VkFormat color, const pass_state& state = {});
+bool overlay_pipelines(vk_device& d, VkPipelineLayout layout, VkPipeline (&out)[std::size(k_present_formats)]);
 bool pass_image_create(vk_device& d, pass_image& img, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage,
                        VkImageAspectFlags view_aspect = VK_IMAGE_ASPECT_COLOR_BIT);
 void pass_image_destroy(vk_device& d, pass_image& img);
@@ -61,6 +63,9 @@ void barrier(VkCommandBuffer cmd, std::initializer_list<VkImageMemoryBarrier2> b
 void transition(VkCommandBuffer cmd, VkImage img, VkImageAspectFlags aspect, VkImageLayout old_layout, VkImageLayout new_layout,
                 VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access);
 void push_images(VkCommandBuffer cmd, VkPipelineBindPoint bind, VkPipelineLayout layout, std::initializer_list<VkDescriptorImageInfo> images);
+void begin_pass(VkCommandBuffer cmd, const pass_target& target);
+void draw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout layout, std::initializer_list<VkDescriptorImageInfo> images, VkShaderStageFlags pc_stages,
+          const void* pc, uint32_t pc_size, uint32_t vertices = 3);
 void draw_pass(VkCommandBuffer cmd, const pass_target& target, VkPipeline pipe, VkPipelineLayout layout,
                std::initializer_list<VkDescriptorImageInfo> images, VkShaderStageFlags pc_stages, const void* pc, uint32_t pc_size,
                uint32_t vertices = 3);

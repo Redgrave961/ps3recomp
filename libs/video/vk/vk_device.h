@@ -26,6 +26,7 @@ struct vk_caps {
     bool depth_clip_enable;
     bool provoking_vertex;
     bool maintenance5;
+    bool pipeline_binary;
     bool memory_budget;
     bool buffer_address;
     bool fifo_latest_ready;
@@ -55,6 +56,9 @@ struct vk_device {
     std::mutex queue_lock;
     uint32_t family = 0;
     VmaAllocator vma = nullptr;
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    VolkInstanceTable vi{};
+    VolkDeviceTable vd{};
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
     VkPhysicalDeviceFeatures2 features{};
@@ -67,7 +71,8 @@ struct vk_device {
 };
 
 bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t count, const std::vector<std::string>& optional);
-bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<std::vector<std::string>(VkPhysicalDevice)>& optional);
+bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<std::vector<std::string>(VkPhysicalDevice)>& optional, bool headless);
+void vk_device_destroy(vk_device& d);
 [[noreturn]] void vk_fatal(const vk_device& d, VkResult result, const char* call);
 inline void vk_must(const vk_device& d, VkResult result, const char* call)
 {
@@ -76,6 +81,7 @@ inline void vk_must(const vk_device& d, VkResult result, const char* call)
 void vk_wait(const vk_device& d, VkSemaphore timeline, uint64_t value);
 uint64_t vk_reached(const vk_device& d, VkSemaphore timeline);
 void vk_submit(vk_device& d, const VkSubmitInfo2& submit);
-VkResult vk_pipelines_valid(VkDevice dev, VkResult result, uint32_t count, VkPipeline* pipelines, const VkAllocationCallbacks* alloc);
+VkResult vk_pipelines_valid(PFN_vkDestroyPipeline destroy, VkDevice dev, VkResult result, uint32_t count, VkPipeline* pipelines,
+                            const VkAllocationCallbacks* alloc);
 VkResult vk_create_pipeline(const vk_device& d, const VkGraphicsPipelineCreateInfo& ci, VkPipeline& out);
 VkResult vk_create_pipeline(const vk_device& d, const VkComputePipelineCreateInfo& ci, VkPipeline& out);

@@ -72,13 +72,14 @@ find_package(SDL3 CONFIG REQUIRED)
 find_package(VulkanHeaders CONFIG REQUIRED)
 find_package(volk CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+find_package(ZLIB CONFIG REQUIRED)
 file(GLOB VK_RENDERER_SOURCES CONFIGURE_DEPENDS "libs/video/vk/*.cpp")
 target_sources(ps3recomp_runtime PRIVATE ${VK_RENDERER_SOURCES})
 set_source_files_properties(${VK_RENDERER_SOURCES} PROPERTIES
     COMPILE_DEFINITIONS "NOMINMAX"
     COMPILE_OPTIONS "-Wno-nullability-completeness;-Wno-missing-field-initializers")
 set_source_files_properties("libs/video/vk/vk_device.cpp" PROPERTIES COMPILE_OPTIONS "-Wno-nullability-completeness;-Wno-missing-field-initializers;-Wno-unused-variable")
-target_link_libraries(ps3recomp_runtime PRIVATE SDL3::SDL3 Vulkan::Headers volk::volk GPUOpen::VulkanMemoryAllocator)
+target_link_libraries(ps3recomp_runtime PRIVATE SDL3::SDL3 Vulkan::Headers volk::volk GPUOpen::VulkanMemoryAllocator ZLIB::ZLIBSTATIC)
 
 if(WIN32)
     target_link_libraries(ps3recomp_runtime PRIVATE

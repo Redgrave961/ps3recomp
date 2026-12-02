@@ -74,7 +74,17 @@ void rsx_vk_upscale_render_size(u32 display_w, u32 display_h, int mode, u32* out
 void rsx_vk_upscale_jitter(int mode, u32 render_w, u32 display_w, u32 frame_index, float* out_jx, float* out_jy);
 void rsx_vk_upscale_capture_velocity(int keep_copy);
 void rsx_vk_upscale_trigger(const rsx_vk_upscale_frame* frame);
-void rsx_vk_on_crash(void);
+
+int  rsx_vk_prepare_needed(uint64_t content);
+int  rsx_vk_prepare_prompt(const uint8_t* rgba, u32 width, u32 height);
+
+typedef struct rsx_vk_shader_compiler rsx_vk_shader_compiler;
+rsx_vk_shader_compiler* rsx_vk_compiler_open(void);
+void rsx_vk_compiler_fragment(rsx_vk_shader_compiler* c, const u32* words, u32 count, u32 control, u32 cube_units, u32 targets, int global);
+void rsx_vk_compiler_vertex(rsx_vk_shader_compiler* c, const u32* words, u32 count);
+void rsx_vk_compiler_read(uint64_t done, uint64_t total);
+void rsx_vk_compiler_scanned(rsx_vk_shader_compiler* c);
+void rsx_vk_compiler_close(rsx_vk_shader_compiler* c, uint64_t content);
 
 #ifdef __cplusplus
 }

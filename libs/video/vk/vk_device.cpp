@@ -40,6 +40,8 @@ const ext_entry k_extensions[] = {
       sizeof(VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT), nullptr },
     { VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,
       sizeof(VkPhysicalDeviceMaintenance5FeaturesKHR), &vk_caps::maintenance5 },
+    { VK_KHR_PIPELINE_BINARY_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR,
+      sizeof(VkPhysicalDevicePipelineBinaryFeaturesKHR), &vk_caps::pipeline_binary },
     { VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR,
       sizeof(VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR), &vk_caps::fifo_latest_ready },
     { VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR,
@@ -79,49 +81,49 @@ bool has_extension(const std::vector<VkExtensionProperties>& list, const char* n
     return false;
 }
 
-std::vector<VkExtensionProperties> device_extensions(VkPhysicalDevice gpu)
+std::vector<VkExtensionProperties> device_extensions(const VolkInstanceTable& vi, VkPhysicalDevice gpu)
 {
     uint32_t n = 0;
-    vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n, nullptr);
+    vi.vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> list(n);
-    vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n, list.data());
+    vi.vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n, list.data());
     return list;
 }
 
-int find_family(VkPhysicalDevice gpu, VkSurfaceKHR surface)
+int find_family(const VolkInstanceTable& vi, VkPhysicalDevice gpu, VkSurfaceKHR surface)
 {
     uint32_t n = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, nullptr);
+    vi.vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, nullptr);
     std::vector<VkQueueFamilyProperties> families(n);
-    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, families.data());
+    vi.vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, families.data());
     for (uint32_t i = 0; i < n; i++) {
-        VkBool32 present = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(gpu, i, surface, &present);
+        VkBool32 present = surface == VK_NULL_HANDLE;
+        if (surface) vi.vkGetPhysicalDeviceSurfaceSupportKHR(gpu, i, surface, &present);
         if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present) return (int)i;
     }
     return -1;
 }
 
-const char* unsuitable(VkPhysicalDevice gpu, const VkPhysicalDeviceProperties& props, VkSurfaceKHR surface)
+const char* unsuitable(const VolkInstanceTable& vi, VkPhysicalDevice gpu, const VkPhysicalDeviceProperties& props, VkSurfaceKHR surface)
 {
     if (props.apiVersion < VK_API_VERSION_1_3) return "its driver supports only an older Vulkan version, 1.3 is required";
-    const std::vector<VkExtensionProperties> exts = device_extensions(gpu);
+    const std::vector<VkExtensionProperties> exts = device_extensions(vi, gpu);
     if (!has_extension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) return "its driver cannot display Vulkan output";
     if (!has_extension(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) return "its driver lacks the push descriptor extension";
     VkPhysicalDeviceVulkan12Features f12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceVulkan13Features f13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12 };
     VkPhysicalDeviceFeatures2 f{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13 };
-    vkGetPhysicalDeviceFeatures2(gpu, &f);
+    vi.vkGetPhysicalDeviceFeatures2(gpu, &f);
     if (!f13.dynamicRendering || !f13.synchronization2 || !f13.shaderDemoteToHelperInvocation || !f12.timelineSemaphore || !f12.hostQueryReset)
         return "its driver lacks required Vulkan 1.3 features";
-    if (find_family(gpu, surface) < 0) return "it cannot present to this window";
+    if (find_family(vi, gpu, surface) < 0) return "it cannot present to this window";
     return nullptr;
 }
 
-int rank(VkPhysicalDevice gpu)
+int rank(const VolkInstanceTable& vi, VkPhysicalDevice gpu)
 {
     VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties(gpu, &props);
+    vi.vkGetPhysicalDeviceProperties(gpu, &props);
     switch (props.deviceType) {
     case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 3;
     case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 2;
@@ -208,35 +210,44 @@ bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t co
         std::fprintf(stderr, "[vk] %s", d.unsupported.c_str());
         return false;
     }
-    volkLoadInstanceOnly(d.instance);
+    volkLoadInstanceTable(&d.vi, d.instance);
+    if (!volkGetLoadedInstance()) volkLoadInstanceOnly(d.instance);
     if (d.caps.validation) {
         VkDebugUtilsMessengerCreateInfoEXT mi{ VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
         mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
         mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                          VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
         mi.pfnUserCallback = vk_message;
-        VkDebugUtilsMessengerEXT messenger;
-        VK_TRY(vkCreateDebugUtilsMessengerEXT(d.instance, &mi, nullptr, &messenger));
+        VK_TRY(d.vi.vkCreateDebugUtilsMessengerEXT(d.instance, &mi, nullptr, &d.messenger));
     }
     return true;
 }
 
-bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<std::vector<std::string>(VkPhysicalDevice)>& optional)
+static bool driver_caches_pipelines(const VolkInstanceTable& vi, VkPhysicalDevice gpu)
 {
+    VkPhysicalDevicePipelineBinaryPropertiesKHR pb{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_PROPERTIES_KHR };
+    VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pb };
+    vi.vkGetPhysicalDeviceProperties2(gpu, &p2);
+    return pb.pipelineBinaryInternalCache;
+}
+
+bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<std::vector<std::string>(VkPhysicalDevice)>& optional, bool headless)
+{
+    const VolkInstanceTable& vi = d.vi;
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(d.instance, &n, nullptr);
+    vi.vkEnumeratePhysicalDevices(d.instance, &n, nullptr);
     std::vector<VkPhysicalDevice> gpus(n);
-    vkEnumeratePhysicalDevices(d.instance, &n, gpus.data());
+    vi.vkEnumeratePhysicalDevices(d.instance, &n, gpus.data());
     std::string rejected;
     for (VkPhysicalDevice gpu : gpus) {
         VkPhysicalDeviceProperties props;
-        vkGetPhysicalDeviceProperties(gpu, &props);
-        if (const char* why = unsuitable(gpu, props, surface)) {
+        vi.vkGetPhysicalDeviceProperties(gpu, &props);
+        if (const char* why = unsuitable(vi, gpu, props, surface)) {
             char line[512];
             std::snprintf(line, sizeof line, "%s (Vulkan %u.%u): %s.\n", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
                           VK_API_VERSION_MINOR(props.apiVersion), why);
             rejected += line;
-        } else if (!d.gpu || rank(gpu) > rank(d.gpu)) {
+        } else if (!d.gpu || rank(vi, gpu) > rank(vi, d.gpu)) {
             d.gpu = gpu;
         }
     }
@@ -245,16 +256,17 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
         std::fprintf(stderr, "[vk] %s", d.unsupported.c_str());
         return false;
     }
-    vkGetPhysicalDeviceProperties(d.gpu, &d.props);
-    d.family = (uint32_t)find_family(d.gpu, surface);
+    vi.vkGetPhysicalDeviceProperties(d.gpu, &d.props);
+    d.family = (uint32_t)find_family(vi, d.gpu, surface);
 
-    const std::vector<VkExtensionProperties> available = device_extensions(d.gpu);
+    const std::vector<VkExtensionProperties> available = device_extensions(vi, d.gpu);
     std::vector<const char*> enable{ VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     d.features = VkPhysicalDeviceFeatures2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     std::vector<std::pair<bool vk_caps::*, const void*>> gated;
     const bool khr_maintenance = d.caps.surface_maintenance1_khr && has_extension(available, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
     for (const ext_entry& e : k_extensions) {
         if (!has_extension(available, e.name)) continue;
+        if (!std::strcmp(e.name, VK_KHR_PIPELINE_BINARY_EXTENSION_NAME) && driver_caches_pipelines(vi, d.gpu)) continue;
         if (!std::strcmp(e.name, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) &&
             has_extension(available, VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME))
             continue;
@@ -284,7 +296,7 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     auto* f12 = static_cast<VkPhysicalDeviceVulkan12Features*>(
         chain_add(d, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, sizeof(VkPhysicalDeviceVulkan12Features)));
     chain_add(d, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, sizeof(VkPhysicalDeviceVulkan11Features));
-    vkGetPhysicalDeviceFeatures2(d.gpu, &d.features);
+    vi.vkGetPhysicalDeviceFeatures2(d.gpu, &d.features);
 
     d.features.features.robustBufferAccess = VK_FALSE;
     f13->robustImageAccess = VK_FALSE;
@@ -304,7 +316,7 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     d.caps.mirror_clamp_to_edge = f12->samplerMirrorClampToEdge != VK_FALSE;
     if (d.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
         VkFormatProperties fp{};
-        vkGetPhysicalDeviceFormatProperties(d.gpu, VK_FORMAT_R16G16B16A16_UNORM, &fp);
+        vi.vkGetPhysicalDeviceFormatProperties(d.gpu, VK_FORMAT_R16G16B16A16_UNORM, &fp);
         constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
                                               VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                                               VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
@@ -313,7 +325,7 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     }
     const auto format_has = [&](VkFormat format, VkFormatFeatureFlags need) {
         VkFormatProperties fp{};
-        vkGetPhysicalDeviceFormatProperties(d.gpu, format, &fp);
+        vi.vkGetPhysicalDeviceFormatProperties(d.gpu, format, &fp);
         return (fp.optimalTilingFeatures & need) == need;
     };
     constexpr VkFormatFeatureFlags k_texture = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
@@ -327,14 +339,14 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     {
         VkPhysicalDeviceFloatControlsProperties fc{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES, &d.driver };
         VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &fc };
-        vkGetPhysicalDeviceProperties2(d.gpu, &p2);
+        vi.vkGetPhysicalDeviceProperties2(d.gpu, &p2);
         d.caps.inf_nan_preserve = fc.shaderSignedZeroInfNanPreserveFloat32 != VK_FALSE;
     }
     d.caps.placeholder_color = d.driver.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     if (d.caps.custom_border_color) {
         VkPhysicalDeviceCustomBorderColorPropertiesEXT cb{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT };
         VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &cb };
-        vkGetPhysicalDeviceProperties2(d.gpu, &p2);
+        vi.vkGetPhysicalDeviceProperties2(d.gpu, &p2);
         d.caps.max_custom_border_samplers = cb.maxCustomBorderColorSamplers;
     }
 
@@ -348,13 +360,15 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     ci.pQueueCreateInfos = &qi;
     ci.enabledExtensionCount = (uint32_t)enable.size();
     ci.ppEnabledExtensionNames = enable.data();
-    VK_TRY(vkCreateDevice(d.gpu, &ci, nullptr, &d.dev));
-    volkLoadDevice(d.dev);
-    vkGetDeviceQueue(d.dev, d.family, 0, &d.queue);
+    VK_TRY(vi.vkCreateDevice(d.gpu, &ci, nullptr, &d.dev));
+    volkLoadDeviceTable(&d.vd, d.dev);
+    if (!volkGetLoadedDevice()) volkLoadDevice(d.dev);
+    d.vd.vkGetDeviceQueue(d.dev, d.family, 0, &d.queue);
 
+    if (headless) return true;
     VmaVulkanFunctions fn{};
     fn.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
-    fn.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+    fn.vkGetDeviceProcAddr = vi.vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo ai{};
     ai.physicalDevice = d.gpu;
     ai.device = d.dev;
@@ -373,6 +387,14 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
                  d.caps.border_color_swizzle, d.caps.bgra8_snorm, d.caps.fifo_latest_ready, d.caps.present_wait, d.caps.swapchain_maintenance1,
                  d.caps.device_fault, d.caps.rgba16_unorm, d.caps.placeholder_color);
     return true;
+}
+
+void vk_device_destroy(vk_device& d)
+{
+    if (d.vma) vmaDestroyAllocator(d.vma);
+    if (d.dev) d.vd.vkDestroyDevice(d.dev, nullptr);
+    if (d.messenger) d.vi.vkDestroyDebugUtilsMessengerEXT(d.instance, d.messenger, nullptr);
+    if (d.instance) d.vi.vkDestroyInstance(d.instance, nullptr);
 }
 
 namespace {
@@ -446,11 +468,12 @@ void vk_submit(vk_device& d, const VkSubmitInfo2& submit)
     vk_must(d, r, "vkQueueSubmit2");
 }
 
-VkResult vk_pipelines_valid(VkDevice dev, VkResult result, uint32_t count, VkPipeline* pipelines, const VkAllocationCallbacks* alloc)
+VkResult vk_pipelines_valid(PFN_vkDestroyPipeline destroy, VkDevice dev, VkResult result, uint32_t count, VkPipeline* pipelines,
+                            const VkAllocationCallbacks* alloc)
 {
     if (result != VK_SUCCESS || std::all_of(pipelines, pipelines + count, [](VkPipeline p) { return p != VK_NULL_HANDLE; })) return result;
     for (uint32_t i = 0; i < count; i++) {
-        if (pipelines[i]) vkDestroyPipeline(dev, pipelines[i], alloc);
+        if (pipelines[i]) destroy(dev, pipelines[i], alloc);
         pipelines[i] = VK_NULL_HANDLE;
     }
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -459,11 +482,11 @@ VkResult vk_pipelines_valid(VkDevice dev, VkResult result, uint32_t count, VkPip
 VkResult vk_create_pipeline(const vk_device& d, const VkGraphicsPipelineCreateInfo& ci, VkPipeline& out)
 {
     out = VK_NULL_HANDLE;
-    return vk_pipelines_valid(d.dev, vkCreateGraphicsPipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &out), 1, &out, nullptr);
+    return vk_pipelines_valid(d.vd.vkDestroyPipeline, d.dev, d.vd.vkCreateGraphicsPipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &out), 1, &out, nullptr);
 }
 
 VkResult vk_create_pipeline(const vk_device& d, const VkComputePipelineCreateInfo& ci, VkPipeline& out)
 {
     out = VK_NULL_HANDLE;
-    return vk_pipelines_valid(d.dev, vkCreateComputePipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &out), 1, &out, nullptr);
+    return vk_pipelines_valid(d.vd.vkDestroyPipeline, d.dev, d.vd.vkCreateComputePipelines(d.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &out), 1, &out, nullptr);
 }

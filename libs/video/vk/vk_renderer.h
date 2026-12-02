@@ -148,6 +148,8 @@ struct submission {
 class renderer final : public rsx::frontend {
 public:
     bool open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, const char* cache_dir);
+    bool can_prepare() const { return m_pipelines.fast_link(); }
+    bool load_prepared(uint64_t content) { return m_shaders.load_prepared(content); }
 
     void flush();
     uint64_t reached() const { return m_reached; }

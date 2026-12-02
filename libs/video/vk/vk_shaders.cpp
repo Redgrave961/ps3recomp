@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 
 namespace vk {
@@ -47,24 +48,72 @@ uint64_t shader_cache::program_hash(const uint32_t* program, uint32_t start)
     }
     return h;
 }
+uint64_t shader_cache::code_hash(const rsx_spv_blob& blob)
+{
+    return hash(blob.words, (size_t)blob.count * 4u, 0x53505256u);
+}
 
+bool shader_cache::load_prepared(uint64_t content)
+{
+    const bool ready = m_store.open(m_store_path, *m_d, m_pipes->features()) && m_store.content() == content;
+    if (!ready) m_store.close();
+    m_driver_cache = ready && !m_d->caps.pipeline_binary;
+    return ready;
+}
 
-bool shader_cache::make_module(shader& s, const rsx_spv_blob& blob, VkShaderStageFlagBits stage)
+bool shader_cache::make_module(shader& s, const rsx_spv_blob& blob)
 {
     VkShaderModuleCreateInfo ci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     ci.codeSize = (size_t)blob.count * 4u;
     ci.pCode = blob.words;
-    VK_TRY(vkCreateShaderModule(m_d->dev, &ci, nullptr, &s.module));
-    if (!m_pipes->shader_library(s, stage)) {
-        vkDestroyShaderModule(m_d->dev, s.module, nullptr);
-        s.module = VK_NULL_HANDLE;
-        return false;
-    }
-    return true;
+    return vkCreateShaderModule(m_d->dev, &ci, nullptr, &s.module) == VK_SUCCESS;
 }
 
-template <typename T, typename Job>
-const T* shader_cache::resolve(std::unordered_map<uint64_t, std::unique_ptr<T>>& map, uint64_t h, bool async, Job&& job)
+bool shader_cache::link(shader& s, VkShaderStageFlagBits stage, uint64_t hash, bool prepared_only)
+{
+    if (!prepared_only) return m_pipes->shader_library(s, stage, VK_NULL_HANDLE, false);
+    if (const VkPipelineBinaryKHR binary = m_store.binary(hash)) {
+        const bool made = m_pipes->shader_library(s, stage, binary, false);
+        vkDestroyPipelineBinaryKHR(m_d->dev, binary, nullptr);
+        return made;
+    }
+    return m_driver_cache && m_pipes->shader_library(s, stage, VK_NULL_HANDLE, true);
+}
+
+template <typename T>
+std::function<std::unique_ptr<T>(bool)> shader_cache::builder(uint64_t h, VkShaderStageFlagBits stage, std::function<bool(T&, rsx_spv_blob&)> translate)
+{
+    return [this, h, stage, translate = std::move(translate), made = std::shared_ptr<T>(), code = uint64_t{ 0 }, failed = false](bool prepared_only) mutable -> std::unique_ptr<T> {
+        if (failed) return nullptr;
+        if (!made) {
+            auto program = std::make_shared<T>();
+            program->hash = h;
+            rsx_spv_blob blob{};
+            const bool ok = translate(*program, blob) && make_module(program->code, blob);
+            code = code_hash(blob);
+            rsx_spv_blob_free(&blob);
+            if (!ok) {
+                failed = true;
+                return nullptr;
+            }
+            made = std::move(program);
+        }
+        if (link(made->code, stage, code, prepared_only)) {
+            auto done = std::make_unique<T>(std::move(*made));
+            made.reset();
+            return done;
+        }
+        if (!prepared_only) {
+            vkDestroyShaderModule(m_d->dev, made->code.module, nullptr);
+            made.reset();
+            failed = true;
+        }
+        return nullptr;
+    };
+}
+
+template <typename T>
+const T* shader_cache::resolve(std::unordered_map<uint64_t, std::unique_ptr<T>>& map, uint64_t h, bool async, std::function<std::unique_ptr<T>(bool)> build)
 {
     auto finish = [this, &map, h](std::unique_ptr<T> made) {
         std::lock_guard<std::mutex> hold(m_lock);
@@ -76,70 +125,58 @@ const T* shader_cache::resolve(std::unordered_map<uint64_t, std::unique_ptr<T>>&
     {
         std::unique_lock<std::mutex> hold(m_lock);
         if (auto it = map.find(h); it != map.end()) return it->second.get();
-        if (async) {
-            if (!m_building.insert(h).second) return nullptr;
-            hold.unlock();
-            m_pipes->work([finish, build = job()]() mutable { finish(build()); }, true);
-            return nullptr;
+        if (m_building.count(h)) {
+            if (async) return nullptr;
+            m_built.wait(hold, [&] { return !m_building.count(h); });
+            if (auto it = map.find(h); it != map.end()) return it->second.get();
         }
-        m_built.wait(hold, [&] { return !m_building.count(h); });
-        if (auto it = map.find(h); it != map.end()) return it->second.get();
         m_building.insert(h);
     }
-    return finish(job()());
+    if (m_store.content()) {
+        if (std::unique_ptr<T> made = build(true)) return finish(std::move(made));
+        if (!m_driver_cache || !m_missed.exchange(true))
+            std::fprintf(stderr, "[vk] shader %016llx was not prepared, compiling it\n", (unsigned long long)h);
+    }
+    if (async) {
+        m_pipes->work([finish, build]() mutable { finish(build(false)); }, true);
+        return nullptr;
+    }
+    return finish(build(false));
 }
 
 const vertex_program* shader_cache::vertex(const uint32_t* program_in, const rsx_spv_vp_key& key, uint64_t program_hash, bool async)
 {
-    rsx_spv_vp_key mk = key;
-    uint32_t written = 0, texmask = 0;
-    if (rsx_spv_vertex_scan(program_in, mk.start, &written, &texmask) == 0) {
-        uint32_t used_out = 0;
-        if (written & ((1u << 1) | (1u << 3))) used_out |= RSX_SPV_VPOUT_FRONTDIFFUSE | RSX_SPV_VPOUT_BACKDIFFUSE;
-        if (written & ((1u << 2) | (1u << 4))) used_out |= RSX_SPV_VPOUT_FRONTSPECULAR | RSX_SPV_VPOUT_BACKSPECULAR;
-        if (written & (1u << 5)) used_out |= RSX_SPV_VPOUT_FOG | (7u * RSX_SPV_VPOUT_UC0);
-        if (written & (1u << 6)) used_out |= RSX_SPV_VPOUT_TEX9 | RSX_SPV_VPOUT_POINTSIZE | (0x38u * RSX_SPV_VPOUT_UC0);
-        for (uint32_t t = 0; t < 8u; t++)
-            if (written & (1u << (7u + t))) used_out |= RSX_SPV_VPOUT_TEX0 << t;
-        if (written & (1u << 15)) used_out |= RSX_SPV_VPOUT_TEX8;
-        mk.output_mask &= used_out;
-        if (mk.output_mask & (RSX_SPV_VPOUT_FRONTDIFFUSE | RSX_SPV_VPOUT_BACKDIFFUSE))
-            mk.output_mask = (mk.output_mask & ~RSX_SPV_VPOUT_BACKDIFFUSE) | RSX_SPV_VPOUT_FRONTDIFFUSE;
-        if (mk.output_mask & (RSX_SPV_VPOUT_FRONTSPECULAR | RSX_SPV_VPOUT_BACKSPECULAR))
-            mk.output_mask = (mk.output_mask & ~RSX_SPV_VPOUT_BACKSPECULAR) | RSX_SPV_VPOUT_FRONTSPECULAR;
-        uint32_t vdim_mask = 0;
-        for (uint32_t u = 0; u < 4u; u++)
-            if (texmask & (1u << u)) vdim_mask |= 3u << (u * 2u);
-        mk.texture_dims &= vdim_mask;
-    }
+    const rsx_spv_vp_key mk = key;
     const uint64_t h = hash(&mk, sizeof mk, program_hash);
-    return resolve(m_vertex, h, async, [&] { return [this, h, mk, words = std::vector<uint32_t>(program_in, program_in + RSX_SPV_VP_SLOTS * 4u)]() -> std::unique_ptr<vertex_program> {
-        const uint32_t* program = words.data();
-        auto vp = std::make_unique<vertex_program>();
-        vp->hash = h;
-        const compile_guard guard;
-        rsx_spv_blob blob{};
-        const bool ok = rsx_spv_vertex(program, &mk, &blob, &vp->info) == 0 && make_module(vp->code, blob, VK_SHADER_STAGE_VERTEX_BIT);
-        rsx_spv_blob_free(&blob);
-        if (!ok) {
-            std::fprintf(stderr, "[vk] vertex program at slot %u failed to translate\n", mk.start);
-            return nullptr;
-        }
-        m_pipes->record_vertex(program, mk);
-        return vp;
-    }; });
+    {
+        std::lock_guard<std::mutex> hold(m_lock);
+        if (auto it = m_vertex.find(h); it != m_vertex.end()) return it->second.get();
+    }
+    std::vector<uint32_t> words(program_in, program_in + RSX_SPV_VP_SLOTS * 4u);
+    return resolve<vertex_program>(m_vertex, h, async, builder<vertex_program>(h, VK_SHADER_STAGE_VERTEX_BIT, [mk, words = std::move(words)](vertex_program& vp, rsx_spv_blob& blob) {
+        if (rsx_spv_vertex(words.data(), &mk, &blob, &vp.info) == 0) return true;
+        std::fprintf(stderr, "[vk] vertex program at slot %u failed to translate\n", mk.start);
+        return false;
+    }));
 }
 
-const fragment_program* shader_cache::fragment(const uint32_t* ucode, uint32_t max_words, const rsx_spv_fp_key& key, bool async)
+bool shader_cache::fragment_words(const uint32_t* ucode, uint32_t max_words, rsx_spv_fp_info& scan, std::vector<uint32_t>& words)
 {
-    rsx_spv_fp_info scan{};
     const uint32_t end = rsx_spv_fragment_scan(ucode, max_words, &scan) == 0 ? std::min(scan.ucode_words, max_words) : 0;
     if (!end) {
         static std::atomic<int> reported{ 0 };
         if (reported.fetch_add(1) < 8 && max_words >= 4)
             std::fprintf(stderr, "[vk] fragment program scan failed: %08X %08X %08X %08X\n", ucode[0], ucode[1], ucode[2], ucode[3]);
-        return nullptr;
+        return false;
     }
+    words.assign(ucode, ucode + end);
+    for (uint32_t i = 0; i < scan.constant_count; i++)
+        for (uint32_t w = 0; w < 4 && scan.constant_word[i] + w < end; w++) words[scan.constant_word[i] + w] = 0;
+    return true;
+}
+
+rsx_spv_fp_key shader_cache::fragment_key(const rsx_spv_fp_info& scan, const rsx_spv_fp_key& key)
+{
     rsx_spv_fp_key mk = key;
     const u32 ctl = mk.control;
     mk.control = ((ctl & RSX_SPV_FPCTL_DEPTH_EXPORT) ? RSX_SPV_FPCTL_DEPTH_EXPORT : 0u) |
@@ -153,43 +190,30 @@ const fragment_program* shader_cache::fragment(const uint32_t* ucode, uint32_t m
     const uint32_t alphakill_units = mk.output_mask / RSX_SPV_FPOUT_ALPHAKILL_UNIT0;
     mk.output_mask %= RSX_SPV_FPOUT_ALPHAKILL_UNIT0;
     if (alphakill_units && !(alphakill_units & scan.texture_mask)) mk.output_mask &= ~RSX_SPV_FPOUT_ALPHAKILL;
+    return mk;
+}
 
+uint64_t shader_cache::fragment_hash(const std::vector<uint32_t>& words, const rsx_spv_fp_key& mk)
+{
+    return hash(words.data(), words.size() * 4u, hash(&mk, sizeof mk, 0x46504650u));
+}
+
+const fragment_program* shader_cache::fragment(const uint32_t* ucode, uint32_t max_words, const rsx_spv_fp_key& key, bool async)
+{
     thread_local std::vector<uint32_t> scratch;
-    scratch.assign(ucode, ucode + end);
-    for (uint32_t i = 0; i < scan.constant_count; i++)
-        for (uint32_t w = 0; w < 4 && scan.constant_word[i] + w < end; w++) scratch[scan.constant_word[i] + w] = 0;
-    const uint64_t h = hash(scratch.data(), scratch.size() * 4u, hash(&mk, sizeof mk, 0x46504650u));
-    return resolve(m_fragment, h, async, [&] { return [this, h, mk, words = scratch]() -> std::unique_ptr<fragment_program> {
-        const uint32_t end = (uint32_t)words.size();
-        auto fp = std::make_unique<fragment_program>();
-        fp->hash = h;
-        const compile_guard guard;
-        rsx_spv_blob blob{};
-        const bool ok = rsx_spv_fragment(words.data(), end, &mk, &blob, &fp->info) == 0 && make_module(fp->code, blob, VK_SHADER_STAGE_FRAGMENT_BIT);
-        rsx_spv_blob_free(&blob);
-        if (!ok) {
-            std::fprintf(stderr, "[vk] fragment program failed to translate\n");
-            return nullptr;
-        }
-        m_pipes->record_fragment(words.data(), end, mk);
-        return fp;
-    }; });
-}
-
-const vertex_program* shader_cache::find_vertex(uint64_t hash)
-{
-    std::unique_lock<std::mutex> hold(m_lock);
-    m_built.wait(hold, [&] { return !m_building.count(hash); });
-    auto it = m_vertex.find(hash);
-    return it != m_vertex.end() ? it->second.get() : nullptr;
-}
-
-const fragment_program* shader_cache::find_fragment(uint64_t hash)
-{
-    std::unique_lock<std::mutex> hold(m_lock);
-    m_built.wait(hold, [&] { return !m_building.count(hash); });
-    auto it = m_fragment.find(hash);
-    return it != m_fragment.end() ? it->second.get() : nullptr;
+    rsx_spv_fp_info scan{};
+    if (!fragment_words(ucode, max_words, scan, scratch)) return nullptr;
+    const rsx_spv_fp_key mk = fragment_key(scan, key);
+    const uint64_t h = fragment_hash(scratch, mk);
+    {
+        std::lock_guard<std::mutex> hold(m_lock);
+        if (auto it = m_fragment.find(h); it != m_fragment.end()) return it->second.get();
+    }
+    return resolve<fragment_program>(m_fragment, h, async, builder<fragment_program>(h, VK_SHADER_STAGE_FRAGMENT_BIT, [mk, words = scratch](fragment_program& fp, rsx_spv_blob& blob) {
+        if (rsx_spv_fragment(words.data(), (uint32_t)words.size(), &mk, &blob, &fp.info) == 0) return true;
+        std::fprintf(stderr, "[vk] fragment program failed to translate\n");
+        return false;
+    }));
 }
 
 }
