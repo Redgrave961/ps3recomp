@@ -1258,7 +1258,6 @@ void window_main()
             SDL_ShowWindow(g.window);
             SDL_RaiseWindow(g.window);
             SDL_SyncWindow(g.window);
-            read_modes();
             int w = 0, h = 0;
             SDL_GetWindowSizeInPixels(g.window, &w, &h);
             g.pixel_w = (uint32_t)w;
@@ -1279,6 +1278,7 @@ void window_main()
         g.ready = true;
     }
     g.cv.notify_all();
+    if (ok) read_modes();
     SDL_Event e;
     bool relative = false;
     for (;;) {

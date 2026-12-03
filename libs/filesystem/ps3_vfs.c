@@ -660,9 +660,9 @@ void ps3_vfile_close(ps3_vfile* f)
     free(f);
 }
 
-static int vdir_add(ps3_vdir* d, const char* name, int is_dir, size_t* cap)
+static int vdir_add(ps3_vdir* d, const char* name, int is_dir, size_t* cap, size_t earlier)
 {
-    for (size_t i = 0; i < d->count; i++) {
+    for (size_t i = 0; i < earlier; i++) {
         const char* a = d->items[i].name;
         const char* b = name;
         while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) a++, b++;
@@ -697,7 +697,7 @@ ps3_vdir* ps3_vdir_open(const char* path)
             const int dot = e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]));
             char* full = dot ? NULL : join_path(path, e->d_name);
             host_stat_t st;
-            vdir_add(d, e->d_name, dot || (full && ps3_utf8_stat64(full, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR), &cap);
+            vdir_add(d, e->d_name, dot || (full && ps3_utf8_stat64(full, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR), &cap, 0);
             free(full);
         }
         closedir(h);
@@ -713,11 +713,11 @@ ps3_vdir* ps3_vdir_open(const char* path)
             memcpy(part, m->prefix + kl + 1, pl);
             part[pl] = 0;
             if (!exists) {
-                vdir_add(d, ".", 1, &cap);
-                vdir_add(d, "..", 1, &cap);
+                vdir_add(d, ".", 1, &cap, 0);
+                vdir_add(d, "..", 1, &cap, 0);
             }
             exists = 1;
-            vdir_add(d, part, 1, &cap);
+            vdir_add(d, part, 1, &cap, d->count);
             continue;
         }
         if (strncmp(key, m->prefix, m->prefix_len) || (key[m->prefix_len] && key[m->prefix_len] != '/')) continue;
@@ -730,10 +730,11 @@ ps3_vdir* ps3_vdir_open(const char* path)
             if (!self || !self->is_dir) continue;
         }
         if (!exists) {
-            vdir_add(d, ".", 1, &cap);
-            vdir_add(d, "..", 1, &cap);
+            vdir_add(d, ".", 1, &cap, 0);
+            vdir_add(d, "..", 1, &cap, 0);
         }
         exists = 1;
+        const size_t earlier = d->count;
         size_t j = 0;
         if (rl) {
             size_t lo = 0, hi = m->count;
@@ -750,7 +751,7 @@ ps3_vdir* ps3_vdir_open(const char* path)
             if (rl && (strncmp(e->key, rel, rl) || e->key[rl] != '/')) break;
             const char* tail = e->key + (rl ? rl + 1 : 0);
             if (!*tail || strchr(tail, '/')) continue;
-            vdir_add(d, e->name, e->is_dir, &cap);
+            vdir_add(d, e->name, e->is_dir, &cap, earlier);
         }
     }
     free(key);

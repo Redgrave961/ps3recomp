@@ -23,7 +23,8 @@ constexpr float k_ease_seconds = 0.3f;
 constexpr float k_sheen_seconds = 2.4f;
 constexpr auto k_strip_interval = std::chrono::milliseconds(33);
 constexpr double k_rate_window = 60.0;
-constexpr double k_estimate_after = 20.0;
+constexpr double k_rate_warmup = 3.0;
+constexpr double k_estimate_after = 6.0;
 
 std::string grouped(uint32_t v)
 {
@@ -118,7 +119,7 @@ text_style style(bool heavy, float px)
 
 struct layout {
     float k, right, bottom, title_y, body_y, bar_w, bar_h, bar_y0, bar_y1, status_y, margin;
-    text_style title, body, small, figure;
+    text_style title, body, small, figure, unit;
 };
 
 layout layout_for(uint32_t width, uint32_t height, uint32_t band_h)
@@ -138,7 +139,8 @@ layout layout_for(uint32_t width, uint32_t height, uint32_t band_h)
     l.title = style(true, 46.f * l.k);
     l.body = style(false, 25.f * l.k);
     l.small = style(false, 21.f * l.k);
-    l.figure = style(true, 34.f * l.k);
+    l.figure = style(true, 40.f * l.k);
+    l.unit = style(true, 24.f * l.k);
     return l;
 }
 
@@ -210,7 +212,7 @@ void prepare_screen::show_building(uint32_t done, uint32_t total, uint64_t cost_
         m_cost_done = std::max(m_cost_done, cost_done);
         m_cost_total = cost_total;
         const double t = std::chrono::duration<double>(steady::now() - m_phase_started).count();
-        m_rate_samples.emplace_back(t, m_cost_done);
+        if (t >= k_rate_warmup) m_rate_samples.emplace_back(t, m_cost_done);
         while (m_rate_samples.size() > 2 && m_rate_samples[1].first <= t - k_rate_window) m_rate_samples.pop_front();
     }
     m_changed();
@@ -325,8 +327,7 @@ void prepare_screen::rasterize_band(uint32_t width, uint32_t height)
     };
 
     if (m_mode == mode::building) {
-        text_right(l.title, l.title_y, "Preparing shaders", 1.f);
-        text_right(l.body, l.body_y, "One-time setup so the game runs without shader stutter.", 0.86f);
+        text_right(l.title, l.body_y - 8.f * l.k, "Preparing shaders", 1.f);
         return;
     }
 
@@ -375,9 +376,16 @@ void prepare_screen::rasterize_strip(uint32_t width, uint32_t height)
         paint_fill(px, sw, sh, x0, y0, x1, y1, k_glow * l.k, x0 - sheen_w + (x1 - x0 + 2.f * sheen_w) * phase, sheen_w);
     }
 
-    const std::string percent = std::to_string((int)(target_fraction() * 100.f)) + "%";
-    draw_text(px, sw, sh, l.figure.face, l.figure.scale, l.figure.ascent, x0 - 20.f * l.k - measure_text(l.figure.face, l.figure.scale, percent),
-              (y0 + y1 - l.figure.ascent * 1.32f) * 0.5f, percent, k_ember[0], k_ember[1], k_ember[2], 0.f);
+    const std::string number = std::to_string((int)(target_fraction() * 100.f));
+    int digit_top = 0;
+    stbtt_GetCodepointBox(l.figure.face, '0', nullptr, nullptr, nullptr, &digit_top);
+    const float baseline = (y0 + y1) * 0.5f + digit_top * l.figure.scale * 0.5f;
+    const float unit_x = x0 - 18.f * l.k - measure_text(l.unit.face, l.unit.scale, "%");
+    const float number_x = unit_x - 3.f * l.k - measure_text(l.figure.face, l.figure.scale, number);
+    draw_text(px, sw, sh, l.figure.face, l.figure.scale, l.figure.ascent, number_x, baseline - (float)l.figure.ascent, number, k_ember[0], k_ember[1],
+              k_ember[2], 0.f);
+    draw_text(px, sw, sh, l.unit.face, l.unit.scale, l.unit.ascent, unit_x, baseline - (float)l.unit.ascent, "%", clamp_u8(k_ember[0] * 0.8f),
+              clamp_u8(k_ember[1] * 0.8f + 255.f * 0.2f), clamp_u8(k_ember[2] * 0.8f + 255.f * 0.2f), 0.f);
     const std::string left = m_total ? grouped(m_done) + " of " + grouped(m_total) + " shaders" : "Finding the shaders to build";
     const std::string right = remaining();
     const uint8_t dim = clamp_u8(255.f * 0.8f);

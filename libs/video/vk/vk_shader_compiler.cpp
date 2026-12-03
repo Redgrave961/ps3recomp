@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <random>
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
@@ -223,6 +224,7 @@ bool shader_compiler::build(std::function<bool(const build_progress&)> progress)
     {
         std::lock_guard<std::mutex> hold(m_lock);
         m_building = true;
+        std::shuffle(m_missing.begin(), m_missing.end(), std::mt19937(0x56414A52u));
         start.total = (uint32_t)m_missing.size();
         for (const job& j : m_missing) start.cost_total += j.cost;
         m_built = start;
