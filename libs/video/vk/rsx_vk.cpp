@@ -1909,7 +1909,13 @@ extern "C" int rsx_vk_prepare_state(uint64_t content)
         std::fprintf(stderr, "[vk] shader prepare unavailable\n");
         return -1;
     }
-    if (!vk::prepared_matches(g.cache_dir + "/vk_shaders.bin", g.d, content)) return 1;
+    std::vector<vk::shader_sample> samples;
+    if (!vk::read_prepared(g.cache_dir + "/vk_shaders.bin", g.d, content, samples)) return 1;
+    const size_t lost = (size_t)std::count_if(samples.begin(), samples.end(), [](const vk::shader_sample& s) { return !g.r.shader_cached(s); });
+    if (lost) {
+        std::fprintf(stderr, "[vk] %zu of %zu sampled shaders left the driver cache\n", lost, samples.size());
+        return 1;
+    }
     g.r.set_prepared(true);
     std::fprintf(stderr, "[vk] using prepared shaders\n");
     return 0;
@@ -1932,9 +1938,8 @@ extern "C" void rsx_vk_prepare_progress(u32 done, u32 total, uint64_t cost_done,
     g.screen.show_building(done, total, cost_done, cost_total);
 }
 
-extern "C" void rsx_vk_prepare_finish(int prepared, uint64_t content)
+extern "C" void rsx_vk_prepare_finish(int prepared)
 {
-    if (prepared) vk::write_prepared(g.cache_dir + "/vk_shaders.bin", g.d, content);
     g.r.set_prepared(prepared != 0);
     std::fprintf(stderr, prepared ? "[vk] using prepared shaders\n" : "[vk] shaders not prepared\n");
     g.screen.hide();
@@ -1976,6 +1981,12 @@ extern "C" int rsx_vk_compiler_build(rsx_vk_shader_compiler* c, int (*progress)(
     const bool built = sc->build([progress, user](const vk::build_progress& p) { return progress(user, p.done, p.total, p.cost_done, p.cost_total) != 0; });
     if (built) std::fprintf(stderr, "[vk] prepared %u shaders in %.1f s\n", sc->missing(), sc->seconds() - started);
     return built;
+}
+
+extern "C" int rsx_vk_compiler_mark(rsx_vk_shader_compiler* c, const char* cache_dir, uint64_t content)
+{
+    vk::shader_compiler* sc = reinterpret_cast<vk::shader_compiler*>(c);
+    return sc->mark(std::string(cache_dir) + "/vk_shaders.bin", content);
 }
 
 extern "C" void rsx_vk_compiler_close(rsx_vk_shader_compiler* c)

@@ -53,6 +53,19 @@ uint64_t shader_cache::code_hash(const rsx_spv_blob& blob)
     return hash(blob.words, (size_t)blob.count * 4u, 0x53505256u);
 }
 
+bool shader_cache::cached(const shader_sample& s)
+{
+    rsx_spv_blob blob{};
+    const rsx_spv_vp_key vkey{};
+    shader code;
+    bool hit = (s.fragment ? rsx_spv_fragment(s.words.data(), (u32)s.words.size(), &s.key, &blob, nullptr) : rsx_spv_vertex(s.words.data(), &vkey, &blob, nullptr)) == 0 &&
+               make_module(code, blob) && m_pipes->shader_library(code, s.fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, true);
+    rsx_spv_blob_free(&blob);
+    if (code.library) vkDestroyPipeline(m_d->dev, code.library, nullptr);
+    if (code.module) vkDestroyShaderModule(m_d->dev, code.module, nullptr);
+    return hit;
+}
+
 bool shader_cache::make_module(shader& s, const rsx_spv_blob& blob)
 {
     VkShaderModuleCreateInfo ci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vk_pipeline.h"
+#include "vk_shader_store.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -31,6 +32,7 @@ public:
     uint32_t missing() const { return (uint32_t)m_missing.size(); }
     double seconds() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - m_opened).count(); }
     bool build(std::function<bool(const build_progress&)> progress);
+    bool mark(const std::string& path, uint64_t content) const;
     void close();
 
 private:
@@ -46,6 +48,7 @@ private:
     void worker();
     void run(const job& j);
     void push(std::shared_ptr<const std::vector<uint32_t>> program, const rsx_spv_fp_key& key, bool fragment, uint64_t hash);
+    std::vector<shader_sample> sample(size_t count) const;
 
     std::string m_cache_dir;
     std::function<void()> m_first_miss;
@@ -60,6 +63,7 @@ private:
     std::condition_variable m_idle;
     std::deque<job> m_jobs;
     std::vector<job> m_missing;
+    std::vector<job> m_present;
     unsigned m_busy = 0;
     bool m_building = false;
     bool m_recycle = false;

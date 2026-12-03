@@ -150,6 +150,7 @@ public:
     bool open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, const char* cache_dir);
     bool can_prepare() const { return m_pipelines.fast_link(); }
     void set_prepared(bool prepared) { m_shaders.set_prepared(prepared); }
+    bool shader_cached(const shader_sample& s) { return m_shaders.cached(s); }
 
     void flush();
     uint64_t reached() const { return m_reached; }

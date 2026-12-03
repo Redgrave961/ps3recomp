@@ -2,6 +2,7 @@
 
 #include "../rsx_spirv.h"
 #include "vk_pipeline.h"
+#include "vk_shader_store.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -35,6 +36,7 @@ public:
         rsx_spv_preserve_inf_nan(d.caps.inf_nan_preserve);
     }
     void set_prepared(bool prepared) { m_prepared = prepared; }
+    bool cached(const shader_sample& s);
     const vertex_program* vertex(const uint32_t* program, const rsx_spv_vp_key& key, uint64_t program_hash, bool async);
     const fragment_program* fragment(const uint32_t* ucode, uint32_t max_words, const rsx_spv_fp_key& key, bool async);
     static uint64_t hash(const void* data, size_t bytes, uint64_t seed);

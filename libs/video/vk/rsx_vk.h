@@ -78,7 +78,7 @@ void rsx_vk_upscale_trigger(const rsx_vk_upscale_frame* frame);
 int  rsx_vk_prepare_state(uint64_t content);
 int  rsx_vk_prepare_prompt(const uint8_t* rgba, u32 width, u32 height);
 void rsx_vk_prepare_progress(u32 done, u32 total, uint64_t cost_done, uint64_t cost_total);
-void rsx_vk_prepare_finish(int prepared, uint64_t content);
+void rsx_vk_prepare_finish(int prepared);
 
 typedef struct rsx_vk_shader_compiler rsx_vk_shader_compiler;
 rsx_vk_shader_compiler* rsx_vk_compiler_open(const char* cache_dir, void (*first_miss)(void* user), void* user);
@@ -86,6 +86,7 @@ void rsx_vk_compiler_fragment(rsx_vk_shader_compiler* c, const u32* words, u32 c
 void rsx_vk_compiler_vertex(rsx_vk_shader_compiler* c, const u32* words, u32 count);
 int  rsx_vk_compiler_missing(rsx_vk_shader_compiler* c, u32* checked);
 int  rsx_vk_compiler_build(rsx_vk_shader_compiler* c, int (*progress)(void* user, u32 done, u32 total, uint64_t cost_done, uint64_t cost_total), void* user);
+int  rsx_vk_compiler_mark(rsx_vk_shader_compiler* c, const char* cache_dir, uint64_t content);
 void rsx_vk_compiler_close(rsx_vk_shader_compiler* c);
 
 #ifdef __cplusplus

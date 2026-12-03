@@ -17,6 +17,7 @@ namespace vk {
 namespace {
 
 constexpr uint32_t k_fragment_cost = 1000, k_fragment_word_cost = 11, k_vertex_cost = 16000;
+constexpr size_t k_samples = 32;
 
 uint64_t private_bytes()
 {
@@ -153,12 +154,15 @@ void shader_compiler::run(const job& j)
             const VkPipeline lib = m_setup.library(module, j.fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, !m_building);
             if (lib) vk.vkDestroyPipeline(m_d->dev, lib, nullptr);
             vk.vkDestroyShaderModule(m_d->dev, module, nullptr);
-            if (!lib && !m_building) {
-                bool first;
+            if (!m_building) {
+                bool first = false;
                 {
                     std::lock_guard<std::mutex> hold(m_lock);
-                    first = m_missing.empty();
-                    m_missing.push_back(j);
+                    if (lib) m_present.push_back(j);
+                    else {
+                        first = m_missing.empty();
+                        m_missing.push_back(j);
+                    }
                 }
                 if (first) m_first_miss();
             }
@@ -233,6 +237,23 @@ bool shader_compiler::build(std::function<bool(const build_progress&)> progress)
     if (!m_progress(start)) return false;
     m_wake.notify_all();
     return finish();
+}
+
+std::vector<shader_sample> shader_compiler::sample(size_t count) const
+{
+    std::vector<const job*> pool;
+    for (const std::vector<job>* list : { &m_present, &m_missing })
+        for (const job& j : *list) pool.push_back(&j);
+    std::shuffle(pool.begin(), pool.end(), std::mt19937(0x43414E59u));
+    pool.resize(std::min(pool.size(), count));
+    std::vector<shader_sample> out;
+    for (const job* j : pool) out.push_back({ j->fragment, j->key, *j->program });
+    return out;
+}
+
+bool shader_compiler::mark(const std::string& path, uint64_t content) const
+{
+    return write_prepared(path, *m_d, content, sample(k_samples));
 }
 
 void shader_compiler::close()
