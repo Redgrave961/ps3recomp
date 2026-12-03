@@ -5,9 +5,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <mutex>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace vk {
@@ -21,8 +24,7 @@ public:
     void set_backdrop(const uint8_t* rgba, uint32_t width, uint32_t height);
     void show_prompt();
     int wait_choice();
-    void show_reading(uint64_t done, uint64_t total);
-    void show_progress(uint32_t done, uint32_t total);
+    void show_building(uint32_t done, uint32_t total, uint64_t cost_done, uint64_t cost_total);
     void hide();
     bool active() const;
     bool prompting() const;
@@ -32,7 +34,7 @@ public:
     bool record(VkCommandBuffer cmd, VkImage target, VkImageView target_view, VkExtent2D extent, VkFormat format);
 
 private:
-    enum class mode { hidden, prompt, reading, progress };
+    enum class mode { hidden, prompt, building };
     struct button_rect {
         float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
     };
@@ -43,6 +45,9 @@ private:
         uint32_t age = 0;
     };
 
+    void enter(mode m);
+    float target_fraction() const;
+    std::string remaining() const;
     void rasterize_band(uint32_t width, uint32_t height);
     void rasterize_strip(uint32_t width, uint32_t height);
     bool upload(VkCommandBuffer cmd, pass_image& img, VkBuffer& stage, VmaAllocation& stage_mem, const std::vector<uint8_t>& pixels, uint32_t w,
@@ -62,12 +67,14 @@ private:
     mode m_mode = mode::hidden;
     int m_selected = 0;
     int m_choice = -1;
-    uint32_t m_done = 0, m_total = 0, m_done_at_start = 0;
-    uint64_t m_read = 0, m_read_total = 0;
+    uint32_t m_done = 0, m_total = 0;
+    uint64_t m_cost_done = 0, m_cost_total = 0;
     std::chrono::steady_clock::time_point m_started{};
-    std::chrono::steady_clock::time_point m_progress_started{};
+    std::chrono::steady_clock::time_point m_phase_started{};
+    std::deque<std::pair<double, uint64_t>> m_rate_samples;
+    float m_shown = 0.f;
+    std::chrono::steady_clock::time_point m_strip_time{};
     uint64_t m_revision = 1;
-    uint64_t m_progress_revision = 1;
     button_rect m_buttons[2];
 
     std::vector<uint8_t> m_backdrop_pixels;
@@ -86,7 +93,6 @@ private:
 
     std::vector<uint8_t> m_strip_pixels;
     uint32_t m_strip_y = 0, m_strip_h = 0;
-    uint64_t m_strip_revision = 0;
     pass_image m_strip;
     VkBuffer m_strip_stage = VK_NULL_HANDLE;
     VmaAllocation m_strip_stage_mem = nullptr;

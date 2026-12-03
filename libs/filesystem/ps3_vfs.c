@@ -703,8 +703,23 @@ ps3_vdir* ps3_vdir_open(const char* path)
         closedir(h);
     }
     char* key = normalize(path);
+    const size_t kl = key ? strlen(key) : 0;
     for (int i = 0; key && i < g_mount_count; i++) {
         const vfs_mount* m = g_mounts[i];
+        if (m->prefix_len > kl && !strncmp(m->prefix, key, kl) && m->prefix[kl] == '/') {
+            char part[256];
+            const size_t pl = strcspn(m->prefix + kl + 1, "/");
+            if (!pl || pl >= sizeof part) continue;
+            memcpy(part, m->prefix + kl + 1, pl);
+            part[pl] = 0;
+            if (!exists) {
+                vdir_add(d, ".", 1, &cap);
+                vdir_add(d, "..", 1, &cap);
+            }
+            exists = 1;
+            vdir_add(d, part, 1, &cap);
+            continue;
+        }
         if (strncmp(key, m->prefix, m->prefix_len) || (key[m->prefix_len] && key[m->prefix_len] != '/')) continue;
         const char* rel = key[m->prefix_len] ? key + m->prefix_len + 1 : "";
         const size_t rl = strlen(rel);

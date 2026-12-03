@@ -143,7 +143,7 @@ bool renderer::open(vk_device& d, VkSemaphore timeline, uint64_t* submitted, con
         VK_TRY(vkAllocateCommandBuffers(d.dev, &ai, &s.cmd));
     }
     m_ubo_align = std::max<VkDeviceSize>(16, d.props.limits.minUniformBufferOffsetAlignment);
-    m_shaders.init(d, m_pipelines, cache_dir);
+    m_shaders.init(d, m_pipelines);
     const VkPhysicalDeviceMemoryProperties* memory = nullptr;
     vmaGetMemoryProperties(d.vma, &memory);
     for (u32 i = 0; i < memory->memoryHeapCount; i++) {

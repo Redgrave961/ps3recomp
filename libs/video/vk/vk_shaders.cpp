@@ -1,5 +1,4 @@
 #include "vk_shaders.h"
-#include "vk_shader_store.h"
 
 #include <algorithm>
 #include <atomic>
@@ -52,12 +51,6 @@ uint64_t shader_cache::program_hash(const uint32_t* program, uint32_t start)
 uint64_t shader_cache::code_hash(const rsx_spv_blob& blob)
 {
     return hash(blob.words, (size_t)blob.count * 4u, 0x53505256u);
-}
-
-bool shader_cache::load_prepared(uint64_t content)
-{
-    m_prepared = prepared_matches(m_store_path, *m_d, m_pipes->features(), content);
-    return m_prepared;
 }
 
 bool shader_cache::make_module(shader& s, const rsx_spv_blob& blob)

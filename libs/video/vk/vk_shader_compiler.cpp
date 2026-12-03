@@ -1,5 +1,4 @@
 #include "vk_shader_compiler.h"
-#include "vk_shader_store.h"
 #include "vk_shaders.h"
 #include "vk_upscaler.h"
 
@@ -15,6 +14,8 @@
 namespace vk {
 
 namespace {
+
+constexpr uint32_t k_fragment_cost = 1000, k_fragment_word_cost = 11, k_vertex_cost = 16000;
 
 uint64_t private_bytes()
 {
@@ -45,11 +46,11 @@ uint64_t physical_memory()
 
 }
 
-bool shader_compiler::open(const std::string& cache_dir, std::function<void(uint32_t, uint32_t)> progress)
+bool shader_compiler::open(const std::string& cache_dir, std::function<void()> first_miss)
 {
     m_cache_dir = cache_dir;
-    m_progress = std::move(progress);
-    m_started = std::chrono::steady_clock::now();
+    m_first_miss = std::move(first_miss);
+    m_opened = std::chrono::steady_clock::now();
     if (!start_device()) return false;
     const unsigned n = std::max(1u, std::thread::hardware_concurrency());
     for (unsigned i = 0; i < n; i++) m_workers.emplace_back([this] { worker(); });
@@ -75,6 +76,7 @@ bool shader_compiler::start_device()
         m_d.reset();
         return false;
     }
+    rsx_spv_preserve_inf_nan(d.caps.inf_nan_preserve);
     m_memory_limit = private_bytes() + physical_memory() / 16u;
     return true;
 }
@@ -88,11 +90,11 @@ void shader_compiler::stop_device()
 
 void shader_compiler::push(std::shared_ptr<const std::vector<uint32_t>> program, const rsx_spv_fp_key& key, bool fragment, uint64_t hash)
 {
+    const uint32_t cost = fragment ? k_fragment_cost + k_fragment_word_cost * (uint32_t)program->size() : k_vertex_cost;
     {
         std::lock_guard<std::mutex> hold(m_lock);
         if (m_failed || !m_seen.insert(hash).second) return;
-        m_jobs.push_back({ std::move(program), key, fragment });
-        m_queued++;
+        m_jobs.push_back({ std::move(program), key, fragment, cost });
     }
     m_wake.notify_one();
 }
@@ -128,17 +130,17 @@ void shader_compiler::vertex(const uint32_t* words, uint32_t count)
     push(std::move(program), {}, false, h);
 }
 
-void shader_compiler::compile(const job& j)
+void shader_compiler::run(const job& j)
 {
     rsx_spv_blob blob{};
     const std::vector<uint32_t>& w = *j.program;
     const rsx_spv_vp_key vkey{};
     const int rc = j.fragment ? rsx_spv_fragment(w.data(), (u32)w.size(), &j.key, &blob, nullptr) : rsx_spv_vertex(w.data(), &vkey, &blob, nullptr);
-    const uint64_t code = rc == 0 ? shader_cache::code_hash(blob) : 0u;
-    bool fresh = false;
-    if (rc == 0) {
+    bool fresh = rc == 0 && m_building;
+    if (rc == 0 && !m_building) {
         std::lock_guard<std::mutex> hold(m_lock);
-        fresh = m_codes.insert(code).second;
+        fresh = m_codes.insert(shader_cache::code_hash(blob)).second;
+        m_checked += fresh ? 1u : 0u;
     }
     if (fresh) {
         VkShaderModuleCreateInfo ci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
@@ -147,9 +149,18 @@ void shader_compiler::compile(const job& j)
         VkShaderModule module;
         const VolkDeviceTable& vk = m_d->vd;
         if (vk.vkCreateShaderModule(m_d->dev, &ci, nullptr, &module) == VK_SUCCESS) {
-            if (const VkPipeline lib = m_setup.library(module, j.fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, false))
-                vk.vkDestroyPipeline(m_d->dev, lib, nullptr);
+            const VkPipeline lib = m_setup.library(module, j.fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, !m_building);
+            if (lib) vk.vkDestroyPipeline(m_d->dev, lib, nullptr);
             vk.vkDestroyShaderModule(m_d->dev, module, nullptr);
+            if (!lib && !m_building) {
+                bool first;
+                {
+                    std::lock_guard<std::mutex> hold(m_lock);
+                    first = m_missing.empty();
+                    m_missing.push_back(j);
+                }
+                if (first) m_first_miss();
+            }
         }
     }
     rsx_spv_blob_free(&blob);
@@ -165,11 +176,10 @@ void shader_compiler::worker()
         m_jobs.pop_front();
         m_busy++;
         hold.unlock();
-        compile(j);
+        run(j);
         const bool over = private_bytes() > m_memory_limit;
         hold.lock();
         m_busy--;
-        const uint32_t done = ++m_done, total = m_queued;
         if (m_setup.lost()) {
             m_failed = true;
             m_jobs.clear();
@@ -185,36 +195,53 @@ void shader_compiler::worker()
             m_wake.notify_all();
         }
         if (m_jobs.empty() && !m_busy) m_idle.notify_all();
-        if (!m_scanned) continue;
+        if (!m_building) continue;
+        m_built.done++;
+        m_built.cost_done += j.cost;
+        const build_progress now = m_built;
         hold.unlock();
-        m_progress(done, total);
+        const bool wanted = m_progress(now);
         hold.lock();
+        if (!wanted) {
+            m_failed = true;
+            m_jobs.clear();
+        }
     }
 }
 
-void shader_compiler::scanned()
+bool shader_compiler::finish()
 {
-    uint32_t done, total;
+    std::unique_lock<std::mutex> hold(m_lock);
+    m_idle.wait(hold, [this] { return m_jobs.empty() && !m_busy; });
+    return !m_failed;
+}
+
+bool shader_compiler::build(std::function<bool(const build_progress&)> progress)
+{
+    m_progress = std::move(progress);
+    build_progress start{};
     {
         std::lock_guard<std::mutex> hold(m_lock);
-        m_scanned = true;
-        done = m_done;
-        total = m_queued;
+        m_building = true;
+        start.total = (uint32_t)m_missing.size();
+        for (const job& j : m_missing) start.cost_total += j.cost;
+        m_built = start;
+        m_jobs.assign(m_missing.begin(), m_missing.end());
     }
-    m_progress(done, total);
+    if (!m_progress(start)) return false;
+    m_wake.notify_all();
+    return finish();
 }
 
-void shader_compiler::close(uint64_t content)
+void shader_compiler::close()
 {
     {
-        std::unique_lock<std::mutex> hold(m_lock);
+        std::lock_guard<std::mutex> hold(m_lock);
         m_closing = true;
-        m_wake.notify_all();
-        m_idle.wait(hold, [this] { return m_jobs.empty() && !m_busy; });
+        m_jobs.clear();
     }
+    m_wake.notify_all();
     for (std::thread& t : m_workers) t.join();
-    if (!m_failed && write_prepared(m_cache_dir + "/vk_shaders.bin", *m_d, m_setup.features(), content))
-        std::fprintf(stderr, "[vk] prepared %u shaders in %.1f s\n", m_done, std::chrono::duration<double>(std::chrono::steady_clock::now() - m_started).count());
     if (m_d) stop_device();
 }
 

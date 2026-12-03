@@ -13,6 +13,7 @@
 #include "vk_trophy_toast.h"
 #include "vk_prepare_screen.h"
 #include "vk_shader_compiler.h"
+#include "vk_shader_store.h"
 #include "../../input/pad_bindings.h"
 #include "../../system/sysPrxForUser.h"
 #include "ps3emu/thread_name.h"
@@ -1901,16 +1902,17 @@ extern "C" void rsx_vk_set_frame_rate(int free_flips, u32 hz)
     g.queue_cv.notify_one();
 }
 
-extern "C" int rsx_vk_prepare_needed(uint64_t content)
+extern "C" int rsx_vk_prepare_state(uint64_t content)
 {
     vk_open(nullptr);
     if (g.failure.load() != VK_SUCCESS || !g.screen.ready() || !g.r.can_prepare()) {
         std::fprintf(stderr, "[vk] shader prepare unavailable\n");
-        return 0;
+        return -1;
     }
-    const bool prepared = g.r.load_prepared(content);
-    std::fprintf(stderr, prepared ? "[vk] using prepared shaders\n" : "[vk] shaders not prepared\n");
-    return !prepared;
+    if (!vk::prepared_matches(g.cache_dir + "/vk_shaders.bin", g.d, content)) return 1;
+    g.r.set_prepared(true);
+    std::fprintf(stderr, "[vk] using prepared shaders\n");
+    return 0;
 }
 
 extern "C" int rsx_vk_prepare_prompt(const uint8_t* rgba, u32 width, u32 height)
@@ -1925,11 +1927,23 @@ extern "C" int rsx_vk_prepare_prompt(const uint8_t* rgba, u32 width, u32 height)
     return choice;
 }
 
-extern "C" rsx_vk_shader_compiler* rsx_vk_compiler_open(void)
+extern "C" void rsx_vk_prepare_progress(u32 done, u32 total, uint64_t cost_done, uint64_t cost_total)
 {
-    g.screen.show_reading(0, 0);
+    g.screen.show_building(done, total, cost_done, cost_total);
+}
+
+extern "C" void rsx_vk_prepare_finish(int prepared, uint64_t content)
+{
+    if (prepared) vk::write_prepared(g.cache_dir + "/vk_shaders.bin", g.d, content);
+    g.r.set_prepared(prepared != 0);
+    std::fprintf(stderr, prepared ? "[vk] using prepared shaders\n" : "[vk] shaders not prepared\n");
+    g.screen.hide();
+}
+
+extern "C" rsx_vk_shader_compiler* rsx_vk_compiler_open(const char* cache_dir, void (*first_miss)(void* user), void* user)
+{
     auto c = std::make_unique<vk::shader_compiler>();
-    if (!c->open(g.cache_dir, [](uint32_t done, uint32_t total) { g.screen.show_progress(done, total); })) {
+    if (!c->open(cache_dir, [first_miss, user] { first_miss(user); })) {
         std::fprintf(stderr, "[vk] could not start the shader compiler\n");
         return nullptr;
     }
@@ -1946,22 +1960,26 @@ extern "C" void rsx_vk_compiler_vertex(rsx_vk_shader_compiler* c, const u32* wor
     reinterpret_cast<vk::shader_compiler*>(c)->vertex(words, count);
 }
 
-extern "C" void rsx_vk_compiler_read(uint64_t done, uint64_t total)
+extern "C" int rsx_vk_compiler_missing(rsx_vk_shader_compiler* c, u32* checked)
 {
-    g.screen.show_reading(done, total);
+    vk::shader_compiler* sc = reinterpret_cast<vk::shader_compiler*>(c);
+    if (!sc->finish()) return -1;
+    *checked = sc->checked();
+    std::fprintf(stderr, "[vk] shader check: %u of %u shaders not in the driver cache (%.2f s)\n", sc->missing(), sc->checked(), sc->seconds());
+    return (int)sc->missing();
 }
 
-extern "C" void rsx_vk_compiler_scanned(rsx_vk_shader_compiler* c)
+extern "C" int rsx_vk_compiler_build(rsx_vk_shader_compiler* c, int (*progress)(void* user, u32 done, u32 total, uint64_t cost_done, uint64_t cost_total), void* user)
 {
-    reinterpret_cast<vk::shader_compiler*>(c)->scanned();
+    vk::shader_compiler* sc = reinterpret_cast<vk::shader_compiler*>(c);
+    const double started = sc->seconds();
+    const bool built = sc->build([progress, user](const vk::build_progress& p) { return progress(user, p.done, p.total, p.cost_done, p.cost_total) != 0; });
+    if (built) std::fprintf(stderr, "[vk] prepared %u shaders in %.1f s\n", sc->missing(), sc->seconds() - started);
+    return built;
 }
 
-extern "C" void rsx_vk_compiler_close(rsx_vk_shader_compiler* c, uint64_t content)
+extern "C" void rsx_vk_compiler_close(rsx_vk_shader_compiler* c)
 {
-    if (c) {
-        std::unique_ptr<vk::shader_compiler> owned(reinterpret_cast<vk::shader_compiler*>(c));
-        owned->close(content);
-    }
-    g.r.load_prepared(content);
-    g.screen.hide();
+    std::unique_ptr<vk::shader_compiler> owned(reinterpret_cast<vk::shader_compiler*>(c));
+    owned->close();
 }

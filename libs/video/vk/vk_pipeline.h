@@ -56,7 +56,6 @@ public:
     bool create_setup(vk_device& d);
     void destroy_setup();
     VkPipeline library(VkShaderModule module, VkShaderStageFlagBits stage, bool cached_only) const;
-    uint64_t features() const { return m_features; }
     bool lost() const { return m_lost.load(std::memory_order_relaxed); }
     bool fast_link() const { return m_libraries; }
 
