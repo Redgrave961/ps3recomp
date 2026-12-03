@@ -1,4 +1,5 @@
 #include "vk_shader_compiler.h"
+#include "vk_shader_store.h"
 #include "vk_shaders.h"
 #include "vk_upscaler.h"
 
@@ -50,11 +51,6 @@ bool shader_compiler::open(const std::string& cache_dir, std::function<void(uint
     m_progress = std::move(progress);
     m_started = std::chrono::steady_clock::now();
     if (!start_device()) return false;
-    m_binaries = m_d->caps.pipeline_binary;
-    if (!m_store.begin(cache_dir + "/vk_shaders.bin", *m_d, m_setup.features())) {
-        stop_device();
-        return false;
-    }
     const unsigned n = std::max(1u, std::thread::hardware_concurrency());
     for (unsigned i = 0; i < n; i++) m_workers.emplace_back([this] { worker(); });
     return true;
@@ -151,41 +147,12 @@ void shader_compiler::compile(const job& j)
         VkShaderModule module;
         const VolkDeviceTable& vk = m_d->vd;
         if (vk.vkCreateShaderModule(m_d->dev, &ci, nullptr, &module) == VK_SUCCESS) {
-            if (const VkPipeline lib = m_setup.library(module, j.fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, m_binaries, VK_NULL_HANDLE, false)) {
-                if (m_binaries) capture(lib, code);
+            if (const VkPipeline lib = m_setup.library(module, j.fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, false))
                 vk.vkDestroyPipeline(m_d->dev, lib, nullptr);
-            }
             vk.vkDestroyShaderModule(m_d->dev, module, nullptr);
         }
     }
     rsx_spv_blob_free(&blob);
-}
-
-void shader_compiler::capture(VkPipeline library, uint64_t hash)
-{
-    const VolkDeviceTable& vk = m_d->vd;
-    VkPipelineBinaryCreateInfoKHR ci{ VK_STRUCTURE_TYPE_PIPELINE_BINARY_CREATE_INFO_KHR };
-    ci.pipeline = library;
-    VkPipelineBinaryKHR binary = VK_NULL_HANDLE;
-    VkPipelineBinaryHandlesInfoKHR handles{ VK_STRUCTURE_TYPE_PIPELINE_BINARY_HANDLES_INFO_KHR };
-    if (vk.vkCreatePipelineBinariesKHR(m_d->dev, &ci, nullptr, &handles) == VK_SUCCESS && handles.pipelineBinaryCount == 1) {
-        handles.pPipelineBinaries = &binary;
-        if (vk.vkCreatePipelineBinariesKHR(m_d->dev, &ci, nullptr, &handles) == VK_SUCCESS) {
-            VkPipelineBinaryDataInfoKHR di{ VK_STRUCTURE_TYPE_PIPELINE_BINARY_DATA_INFO_KHR };
-            di.pipelineBinary = binary;
-            VkPipelineBinaryKeyKHR key{ VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR };
-            size_t size = 0;
-            thread_local std::vector<uint8_t> data;
-            if (vk.vkGetPipelineBinaryDataKHR(m_d->dev, &di, &key, &size, nullptr) == VK_SUCCESS) {
-                data.resize(size);
-                if (vk.vkGetPipelineBinaryDataKHR(m_d->dev, &di, &key, &size, data.data()) == VK_SUCCESS) m_store.add(hash, key, data.data(), size);
-            }
-            vk.vkDestroyPipelineBinaryKHR(m_d->dev, binary, nullptr);
-        }
-    }
-    VkReleaseCapturedPipelineDataInfoKHR release{ VK_STRUCTURE_TYPE_RELEASE_CAPTURED_PIPELINE_DATA_INFO_KHR };
-    release.pipeline = library;
-    vk.vkReleaseCapturedPipelineDataKHR(m_d->dev, &release, nullptr);
 }
 
 void shader_compiler::worker()
@@ -246,7 +213,7 @@ void shader_compiler::close(uint64_t content)
         m_idle.wait(hold, [this] { return m_jobs.empty() && !m_busy; });
     }
     for (std::thread& t : m_workers) t.join();
-    if (!m_failed && m_store.commit(content))
+    if (!m_failed && write_prepared(m_cache_dir + "/vk_shaders.bin", *m_d, m_setup.features(), content))
         std::fprintf(stderr, "[vk] prepared %u shaders in %.1f s\n", m_done, std::chrono::duration<double>(std::chrono::steady_clock::now() - m_started).count());
     if (m_d) stop_device();
 }

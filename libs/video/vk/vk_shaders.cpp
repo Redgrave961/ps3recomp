@@ -1,4 +1,5 @@
 #include "vk_shaders.h"
+#include "vk_shader_store.h"
 
 #include <algorithm>
 #include <atomic>
@@ -55,10 +56,8 @@ uint64_t shader_cache::code_hash(const rsx_spv_blob& blob)
 
 bool shader_cache::load_prepared(uint64_t content)
 {
-    const bool ready = m_store.open(m_store_path, *m_d, m_pipes->features()) && m_store.content() == content;
-    if (!ready) m_store.close();
-    m_driver_cache = ready && !m_d->caps.pipeline_binary;
-    return ready;
+    m_prepared = prepared_matches(m_store_path, *m_d, m_pipes->features(), content);
+    return m_prepared;
 }
 
 bool shader_cache::make_module(shader& s, const rsx_spv_blob& blob)
@@ -69,28 +68,21 @@ bool shader_cache::make_module(shader& s, const rsx_spv_blob& blob)
     return vkCreateShaderModule(m_d->dev, &ci, nullptr, &s.module) == VK_SUCCESS;
 }
 
-bool shader_cache::link(shader& s, VkShaderStageFlagBits stage, uint64_t hash, bool prepared_only)
+bool shader_cache::link(shader& s, VkShaderStageFlagBits stage, bool prepared_only)
 {
-    if (!prepared_only) return m_pipes->shader_library(s, stage, VK_NULL_HANDLE, false);
-    if (const VkPipelineBinaryKHR binary = m_store.binary(hash)) {
-        const bool made = m_pipes->shader_library(s, stage, binary, false);
-        vkDestroyPipelineBinaryKHR(m_d->dev, binary, nullptr);
-        return made;
-    }
-    return m_driver_cache && m_pipes->shader_library(s, stage, VK_NULL_HANDLE, true);
+    return m_pipes->shader_library(s, stage, prepared_only);
 }
 
 template <typename T>
 std::function<std::unique_ptr<T>(bool)> shader_cache::builder(uint64_t h, VkShaderStageFlagBits stage, std::function<bool(T&, rsx_spv_blob&)> translate)
 {
-    return [this, h, stage, translate = std::move(translate), made = std::shared_ptr<T>(), code = uint64_t{ 0 }, failed = false](bool prepared_only) mutable -> std::unique_ptr<T> {
+    return [this, h, stage, translate = std::move(translate), made = std::shared_ptr<T>(), failed = false](bool prepared_only) mutable -> std::unique_ptr<T> {
         if (failed) return nullptr;
         if (!made) {
             auto program = std::make_shared<T>();
             program->hash = h;
             rsx_spv_blob blob{};
             const bool ok = translate(*program, blob) && make_module(program->code, blob);
-            code = code_hash(blob);
             rsx_spv_blob_free(&blob);
             if (!ok) {
                 failed = true;
@@ -98,7 +90,7 @@ std::function<std::unique_ptr<T>(bool)> shader_cache::builder(uint64_t h, VkShad
             }
             made = std::move(program);
         }
-        if (link(made->code, stage, code, prepared_only)) {
+        if (link(made->code, stage, prepared_only)) {
             auto done = std::make_unique<T>(std::move(*made));
             made.reset();
             return done;
@@ -132,10 +124,9 @@ const T* shader_cache::resolve(std::unordered_map<uint64_t, std::unique_ptr<T>>&
         }
         m_building.insert(h);
     }
-    if (m_store.content()) {
+    if (m_prepared) {
         if (std::unique_ptr<T> made = build(true)) return finish(std::move(made));
-        if (!m_driver_cache || !m_missed.exchange(true))
-            std::fprintf(stderr, "[vk] shader %016llx was not prepared, compiling it\n", (unsigned long long)h);
+        if (!m_missed.exchange(true)) std::fprintf(stderr, "[vk] shader %016llx was not prepared, compiling it\n", (unsigned long long)h);
     }
     if (async) {
         m_pipes->work([finish, build]() mutable { finish(build(false)); }, true);

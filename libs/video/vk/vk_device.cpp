@@ -40,8 +40,6 @@ const ext_entry k_extensions[] = {
       sizeof(VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT), nullptr },
     { VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,
       sizeof(VkPhysicalDeviceMaintenance5FeaturesKHR), &vk_caps::maintenance5 },
-    { VK_KHR_PIPELINE_BINARY_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR,
-      sizeof(VkPhysicalDevicePipelineBinaryFeaturesKHR), &vk_caps::pipeline_binary },
     { VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR,
       sizeof(VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR), &vk_caps::fifo_latest_ready },
     { VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR,
@@ -223,14 +221,6 @@ bool vk_instance_create(vk_device& d, const char* const* extensions, uint32_t co
     return true;
 }
 
-static bool driver_caches_pipelines(const VolkInstanceTable& vi, VkPhysicalDevice gpu)
-{
-    VkPhysicalDevicePipelineBinaryPropertiesKHR pb{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_PROPERTIES_KHR };
-    VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &pb };
-    vi.vkGetPhysicalDeviceProperties2(gpu, &p2);
-    return pb.pipelineBinaryInternalCache;
-}
-
 bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<std::vector<std::string>(VkPhysicalDevice)>& optional, bool headless)
 {
     const VolkInstanceTable& vi = d.vi;
@@ -266,7 +256,6 @@ bool vk_device_create(vk_device& d, VkSurfaceKHR surface, const std::function<st
     const bool khr_maintenance = d.caps.surface_maintenance1_khr && has_extension(available, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
     for (const ext_entry& e : k_extensions) {
         if (!has_extension(available, e.name)) continue;
-        if (!std::strcmp(e.name, VK_KHR_PIPELINE_BINARY_EXTENSION_NAME) && driver_caches_pipelines(vi, d.gpu)) continue;
         if (!std::strcmp(e.name, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME) &&
             has_extension(available, VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME))
             continue;

@@ -26,7 +26,6 @@ struct vk_caps {
     bool depth_clip_enable;
     bool provoking_vertex;
     bool maintenance5;
-    bool pipeline_binary;
     bool memory_budget;
     bool buffer_address;
     bool fifo_latest_ready;

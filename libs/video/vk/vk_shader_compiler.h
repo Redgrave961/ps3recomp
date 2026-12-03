@@ -1,7 +1,6 @@
 #pragma once
 
 #include "vk_pipeline.h"
-#include "vk_shader_store.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -36,15 +35,12 @@ private:
     void stop_device();
     void worker();
     void compile(const job& j);
-    void capture(VkPipeline library, uint64_t hash);
     void push(std::shared_ptr<const std::vector<uint32_t>> program, const rsx_spv_fp_key& key, bool fragment, uint64_t hash);
 
     std::string m_cache_dir;
     std::function<void(uint32_t, uint32_t)> m_progress;
     std::unique_ptr<vk_device> m_d;
     library_setup m_setup;
-    shader_store m_store;
-    bool m_binaries = false;
     uint64_t m_memory_limit = 0;
     std::chrono::steady_clock::time_point m_started;
 

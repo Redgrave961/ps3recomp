@@ -375,20 +375,17 @@ VkPipeline pipelines::monolithic(const pipeline_key& k, const shader& vs, const 
     return create_pipeline(pi, cached_only);
 }
 
-bool pipelines::shader_library(shader& s, VkShaderStageFlagBits stage, VkPipelineBinaryKHR binary, bool cached_only)
+bool pipelines::shader_library(shader& s, VkShaderStageFlagBits stage, bool cached_only)
 {
     if (!m_libraries) return true;
-    s.library = library(s.module, stage, false, binary, cached_only);
+    s.library = library(s.module, stage, cached_only);
     return s.library != VK_NULL_HANDLE;
 }
 
-VkPipeline library_setup::library(VkShaderModule module, VkShaderStageFlagBits stage, bool capture, VkPipelineBinaryKHR binary, bool cached_only) const
+VkPipeline library_setup::library(VkShaderModule module, VkShaderStageFlagBits stage, bool cached_only) const
 {
     const bool vertex = stage == VK_SHADER_STAGE_VERTEX_BIT;
-    VkPipelineBinaryInfoKHR binaries{ VK_STRUCTURE_TYPE_PIPELINE_BINARY_INFO_KHR };
-    binaries.binaryCount = 1;
-    binaries.pPipelineBinaries = &binary;
-    VkPipelineRenderingCreateInfo ri{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, binary ? &binaries : nullptr };
+    VkPipelineRenderingCreateInfo ri{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     VkGraphicsPipelineLibraryCreateInfoEXT gl{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, &ri };
     gl.flags = vertex ? VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT : VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
     const VkPipelineShaderStageCreateInfo st{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, stage, module, "main" };
@@ -406,9 +403,7 @@ VkPipeline library_setup::library(VkShaderModule module, VkShaderStageFlagBits s
     VkPipelineDynamicStateCreateInfo dy{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
     dy.dynamicStateCount = (uint32_t)m_dynamic.size();
     dy.pDynamicStates = m_dynamic.data();
-    VkPipelineCreateFlags2CreateInfoKHR flags2{ VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR, &gl };
-    flags2.flags = (VkPipelineCreateFlags2KHR)k_library_flags | VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR;
-    VkGraphicsPipelineCreateInfo pi{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, capture ? (const void*)&flags2 : &gl };
+    VkGraphicsPipelineCreateInfo pi{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &gl };
     pi.flags = k_library_flags;
     pi.stageCount = 1;
     pi.pStages = &st;

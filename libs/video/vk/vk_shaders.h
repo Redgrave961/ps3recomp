@@ -2,7 +2,6 @@
 
 #include "../rsx_spirv.h"
 #include "vk_pipeline.h"
-#include "vk_shader_store.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -52,13 +51,12 @@ private:
     template <typename T>
     std::function<std::unique_ptr<T>(bool)> builder(uint64_t h, VkShaderStageFlagBits stage, std::function<bool(T&, rsx_spv_blob&)> translate);
     bool make_module(shader& s, const rsx_spv_blob& blob);
-    bool link(shader& s, VkShaderStageFlagBits stage, uint64_t hash, bool prepared_only);
+    bool link(shader& s, VkShaderStageFlagBits stage, bool prepared_only);
 
     vk_device* m_d = nullptr;
     pipelines* m_pipes = nullptr;
-    shader_store m_store;
     std::string m_store_path;
-    bool m_driver_cache = false;
+    bool m_prepared = false;
     std::atomic<bool> m_missed{ false };
     std::mutex m_lock;
     std::condition_variable m_built;

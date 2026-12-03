@@ -55,7 +55,7 @@ class library_setup {
 public:
     bool create_setup(vk_device& d);
     void destroy_setup();
-    VkPipeline library(VkShaderModule module, VkShaderStageFlagBits stage, bool capture, VkPipelineBinaryKHR binary, bool cached_only) const;
+    VkPipeline library(VkShaderModule module, VkShaderStageFlagBits stage, bool cached_only) const;
     uint64_t features() const { return m_features; }
     bool lost() const { return m_lost.load(std::memory_order_relaxed); }
     bool fast_link() const { return m_libraries; }
@@ -90,7 +90,7 @@ public:
     bool dynamic_logic() const { return m_dynamic_logic; }
     pipeline_key normalize(const pipeline_key& key) const;
 
-    bool shader_library(shader& s, VkShaderStageFlagBits stage, VkPipelineBinaryKHR binary, bool cached_only);
+    bool shader_library(shader& s, VkShaderStageFlagBits stage, bool cached_only);
     void work(std::function<void()> task, bool urgent);
 
 private:
